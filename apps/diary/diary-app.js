@@ -13,7 +13,7 @@
 // 📔 日记APP - 核心控制器
 // ========================================
 
-import { DiaryData } from './diary-data.js?v=1.5.6&r=20260929-seedream-edit';
+import { DiaryData } from './diary-data.js?v=1.5.8&r=20261201-sex-count';
 import { DiaryView } from './diary-view.js';
 
 export class DiaryApp {

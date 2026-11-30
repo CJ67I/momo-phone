@@ -10,7 +10,7 @@
  * Copyright (c) yuzuki. All rights reserved.
  * ======================================================== */
 // 设置APP
-import { ImageUploadManager } from './image-upload.js';
+import { ImageUploadManager } from './image-upload.js?v=1.5.7&r=20261201-stable-ref';
 import { ImageCropper } from './image-cropper.js';
 import { DEFAULT_APP_ICONS, PHONE_CONFIG } from '../../config/apps.js';
 import * as PhoneTagFilter from '../../config/tag-filter.js';
@@ -3136,8 +3136,7 @@ export class SettingsApp {
                 url: String(item?.url || '').trim(),
                 name: String(item?.name || '').trim()
             }))
-            .filter((item) => item.id && item.url)
-            .slice(0, 30);
+            .filter((item) => item.id && item.url);
     }
 
     async _saveFallbackImageLibrary(items) {
@@ -3147,21 +3146,21 @@ export class SettingsApp {
                 url: String(item?.url || '').trim(),
                 name: String(item?.name || '').trim()
             }))
-            .filter((item) => item.id && item.url)
-            .slice(0, 30);
+            .filter((item) => item.id && item.url);
         await this.storage.set('phone-image-fallback-library', JSON.stringify(normalized));
+        window.VirtualPhone?.imageGenerationManager?.invalidateFallbackImageLibraryCache?.();
         return normalized;
     }
 
     _renderFallbackImageLibraryGrid(items = this._getFallbackImageLibrary()) {
         if (!items.length) {
-            return '<div class="setting-desc" id="phone-image-library-empty" style="margin-top: 8px;">图库还是空的。添加图片后，没有个人生图参考的微信好友会从这里随机抽一张。</div>';
+            return '<div class="setting-desc" id="phone-image-library-empty" style="margin-top: 8px;">图库还是空的。添加图片后，没有个人生图参考的微信好友会从这里首次随机抽一张，并固定给该好友复用。</div>';
         }
         return `
             <div id="phone-image-library-grid" style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:8px; margin-top:8px;">
                 ${items.map((item) => `
                     <div style="position:relative; border-radius:8px; overflow:hidden; background:#eee; aspect-ratio:1;">
-                        <img src="${this._escapeHtml(item.url)}" alt="${this._escapeHtml(item.name || '参考图')}" style="width:100%; height:100%; object-fit:cover; display:block;">
+                        <img src="${this._escapeHtml(item.url)}" alt="${this._escapeHtml(item.name || '参考图')}" loading="lazy" decoding="async" style="width:100%; height:100%; object-fit:cover; display:block;">
                         <button type="button" class="phone-image-library-remove" data-library-id="${this._escapeHtml(item.id)}" aria-label="删除图片" title="删除" style="position:absolute; top:4px; right:4px; width:22px; height:22px; border:none; border-radius:999px; background:rgba(0,0,0,0.62); color:#fff; font-size:14px; line-height:22px; padding:0; cursor:pointer;">×</button>
                     </div>
                 `).join('')}
@@ -3393,10 +3392,10 @@ export class SettingsApp {
                 <div class="setting-section-title">本地图片库</div>
                 <div class="setting-item">
                     <div class="setting-label">微信好友备用生图参考</div>
-                    <div class="setting-desc">上传本地图片到图库。微信好友没有设置个人生图参考时，生成该好友的个人图片会从这里随机选一张作为参考。已单独设置参考图的好友不受影响。</div>
+                    <div class="setting-desc">上传本地图片到图库。微信好友没有设置个人生图参考时，会在第一次生成个人图片时从图库随机选一张并固定给该好友；之后同好友复用同一张，避免每次换脸。已单独设置参考图的好友不受影响。</div>
                     <input type="file" id="phone-image-library-upload" accept="image/png, image/jpeg, image/webp, image/gif, image/*" multiple style="display:none;">
                     <button type="button" id="phone-image-library-add" style="width:100%; height:34px; margin-top:8px; border:none; border-radius:8px; background:#0f766e; color:#fff; font-size:13px; font-weight:600; cursor:pointer;">添加图片</button>
-                    <div id="phone-image-library-status" class="setting-desc" style="margin-top:6px;">最多 30 张，单张不超过 8MB，图片会保存到酒馆本地。</div>
+                    <div id="phone-image-library-status" class="setting-desc" style="margin-top:6px;">不限数量，单张不超过 8MB，图片会保存到酒馆本地。</div>
                     <div id="phone-image-library-list">
                         ${this._renderFallbackImageLibraryGrid()}
                     </div>
@@ -6743,10 +6742,6 @@ export class SettingsApp {
             let library = this._getFallbackImageLibrary();
             let added = 0;
             for (const file of files) {
-                if (library.length >= 30) {
-                    setStatus('图库已满 30 张，请先删除再添加。', '#d33');
-                    break;
-                }
                 if (!String(file.type || '').startsWith('image/')) continue;
                 if (Number(file.size || 0) > 8 * 1024 * 1024) {
                     setStatus(`${file.name || '图片'} 超过 8MB，已跳过。`, '#d33');

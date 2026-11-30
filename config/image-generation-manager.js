@@ -25,6 +25,11 @@ export class ImageGenerationManager {
         this._comfyUIResourcesCacheTtl = 5 * 60 * 1000;
         this._csrfToken = null;
         this._csrfTokenPromise = null;
+        this._fallbackLibraryCache = null;
+        this._fallbackLibraryCacheRaw = null;
+        this._referenceDataUrlCache = new Map();
+        this._referenceDataUrlInflight = new Map();
+        this._referenceDataUrlCacheLimit = 48;
     }
 
     _get(key, fallback = '') {
@@ -382,19 +387,11 @@ export class ImageGenerationManager {
     }
 
     async _imageUrlToNovelAIReferenceDataUrl(url) {
-        const safeUrl = String(url || '').trim();
-        if (!safeUrl) return '';
-        if (safeUrl.startsWith('data:image/')) return safeUrl;
-        const response = await fetch(safeUrl, {
-            credentials: 'include',
-            cache: 'no-store'
-        });
-        if (!response.ok) {
-            throw new Error(`Vibe 参考图读取失败 (${response.status})`);
+        try {
+            return await this.resolveReferenceImageDataUrl(url);
+        } catch (err) {
+            throw new Error(`Vibe 参考图读取失败: ${err?.message || err}`);
         }
-        const blob = await response.blob();
-        const dataUrl = await this._blobToDataUrl(blob);
-        return dataUrl.startsWith('data:image/') ? dataUrl : '';
     }
 
     async _encodeNovelAIVibeImage(image, informationExtracted, config, signal) {
@@ -825,8 +822,7 @@ export class ImageGenerationManager {
         };
     }
 
-    getFallbackImageLibrary() {
-        const raw = this.storage?.get?.('phone-image-fallback-library');
+    _normalizeFallbackLibraryItems(raw) {
         let parsed = [];
         try {
             parsed = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
@@ -840,8 +836,23 @@ export class ImageGenerationManager {
                 url: String(item?.url || '').trim(),
                 name: String(item?.name || '').trim()
             }))
-            .filter((item) => item.id && (/^\/backgrounds\//i.test(item.url) || /^https?:\/\//i.test(item.url) || /^data:image\//i.test(item.url)))
-            .slice(0, 30);
+            .filter((item) => item.id && (/^\/backgrounds\//i.test(item.url) || /^https?:\/\//i.test(item.url) || /^data:image\//i.test(item.url)));
+    }
+
+    invalidateFallbackImageLibraryCache() {
+        this._fallbackLibraryCache = null;
+        this._fallbackLibraryCacheRaw = null;
+    }
+
+    getFallbackImageLibrary() {
+        const raw = this.storage?.get?.('phone-image-fallback-library');
+        if (this._fallbackLibraryCache && this._fallbackLibraryCacheRaw === raw) {
+            return this._fallbackLibraryCache;
+        }
+        const items = this._normalizeFallbackLibraryItems(raw);
+        this._fallbackLibraryCacheRaw = raw;
+        this._fallbackLibraryCache = items;
+        return items;
     }
 
     pickRandomFallbackLibraryImage() {
@@ -849,6 +860,96 @@ export class ImageGenerationManager {
         if (!items.length) return '';
         const index = Math.floor(Math.random() * items.length);
         return String(items[index]?.url || '').trim();
+    }
+
+    _resolveFallbackAssignmentContactKey(contact = {}, wechatData = null) {
+        const contactId = String(contact?.id || '').trim();
+        if (contactId) return contactId;
+        const name = String(contact?.name || '').trim();
+        if (!name) return '';
+        if (wechatData?._getContactGenderMapKey) {
+            return String(wechatData._getContactGenderMapKey(name) || name).trim();
+        }
+        const found = wechatData?.findContactByNameLoose?.(name, { includeChats: false })
+            || wechatData?.getContactByName?.(name);
+        return String(found?.id || name).trim();
+    }
+
+    /**
+     * 首次为联系人从图库随机选定参考图后保持不变；已有手动参考图时不干预。
+     */
+    getStableFallbackLibraryImage(contact = {}, wechatData = null) {
+        const items = this.getFallbackImageLibrary();
+        if (!items.length || !contact) return '';
+
+        const manual = String(contact.naiReferenceImage || contact.referenceImage || '').trim();
+        if (manual) return '';
+
+        const mapKey = this._resolveFallbackAssignmentContactKey(contact, wechatData);
+        if (!mapKey) return '';
+
+        const existingUrl = String(wechatData?.getContactFallbackImage?.(mapKey) || '').trim();
+        if (existingUrl) {
+            const stillInLibrary = items.some((item) => item.url === existingUrl);
+            if (stillInLibrary || /^\/backgrounds\//i.test(existingUrl) || /^https?:\/\//i.test(existingUrl) || /^data:image\//i.test(existingUrl)) {
+                return existingUrl;
+            }
+        }
+
+        const index = Math.floor(Math.random() * items.length);
+        const pickedUrl = String(items[index]?.url || '').trim();
+        if (!pickedUrl) return '';
+        wechatData?.setContactFallbackImage?.(mapKey, pickedUrl);
+        return pickedUrl;
+    }
+
+    async resolveReferenceImageDataUrl(url = '') {
+        const safeUrl = String(url || '').trim();
+        if (!safeUrl) return '';
+        if (safeUrl.startsWith('data:image/')) return safeUrl;
+
+        const cached = this._referenceDataUrlCache.get(safeUrl);
+        if (cached) {
+            this._referenceDataUrlCache.delete(safeUrl);
+            this._referenceDataUrlCache.set(safeUrl, cached);
+            return cached;
+        }
+
+        const inflight = this._referenceDataUrlInflight.get(safeUrl);
+        if (inflight) return inflight;
+
+        const loadPromise = (async () => {
+            const response = await fetch(safeUrl, {
+                credentials: 'include',
+                cache: 'force-cache'
+            });
+            if (!response.ok) {
+                throw new Error(`个人形象参考图读取失败 (${response.status})`);
+            }
+            const blob = await response.blob();
+            const dataUrl = this._blobToDataUrl
+                ? await this._blobToDataUrl(blob)
+                : await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ''));
+                    reader.onerror = () => reject(reader.error || new Error('个人形象参考图读取失败'));
+                    reader.readAsDataURL(blob);
+                });
+            if (!String(dataUrl || '').startsWith('data:image/')) {
+                throw new Error('个人形象参考图读取失败');
+            }
+            if (this._referenceDataUrlCache.size >= this._referenceDataUrlCacheLimit) {
+                const oldestKey = this._referenceDataUrlCache.keys().next().value;
+                if (oldestKey !== undefined) this._referenceDataUrlCache.delete(oldestKey);
+            }
+            this._referenceDataUrlCache.set(safeUrl, dataUrl);
+            return dataUrl;
+        })().finally(() => {
+            this._referenceDataUrlInflight.delete(safeUrl);
+        });
+
+        this._referenceDataUrlInflight.set(safeUrl, loadPromise);
+        return loadPromise;
     }
 
     resolveProvider(overrides = {}) {
@@ -4432,7 +4533,7 @@ export class ImageGenerationManager {
         if (!id) throw new Error('Seedream 未返回 prediction id');
         const pollUrl = `${baseUrl}/api/v1/model/prediction/${encodeURIComponent(id)}`;
         const maxAttempts = Math.max(1, Number(options.maxPollAttempts) || 150);
-        const intervalMs = Math.max(500, Number(options.pollIntervalMs) || 2000);
+        const intervalMs = Math.max(500, Number(options.pollIntervalMs) || 1500);
 
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
             if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -4461,7 +4562,12 @@ export class ImageGenerationManager {
                 const errMsg = data?.error || data?.message || payload?.error || payload?.message || 'Generation failed';
                 throw new Error(`Seedream 生成失败：${String(errMsg).slice(0, 220)}`);
             }
-            await this._sleep(intervalMs, options.signal);
+            const pending = !status || status === 'pending' || status === 'processing' || status === 'queued' || status === 'running';
+            // 前期更勤轮询以更快拿到结果，后期逐步拉长间隔减少无效请求
+            const waitMs = pending
+                ? Math.min(5000, intervalMs + Math.floor(attempt / 5) * 300)
+                : intervalMs;
+            await this._sleep(waitMs, options.signal);
         }
         throw new Error('Seedream 生成超时，请稍后重试');
     }

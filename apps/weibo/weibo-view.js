@@ -1730,7 +1730,7 @@ export class WeiboView {
         try {
             let wechatApp = window.currentWechatApp || window.ggp_currentWechatApp || window.VirtualPhone?.wechatApp || null;
             if (!wechatApp) {
-                const module = await import('../wechat/wechat-app.js?v=1.5.6&r=20260929-seedream-edit');
+                const module = await import('../wechat/wechat-app.js?v=1.5.8&r=20261201-sex-count');
                 const phoneShell = window.VirtualPhone?.phoneShell || this.app.phoneShell;
                 const storage = window.VirtualPhone?.storage || this.app.storage;
                 if (!phoneShell || !storage) return;
@@ -4063,12 +4063,16 @@ export class WeiboView {
     }
 
     async _imageUrlToWeiboReferenceDataUrl(url = '') {
+        const imageManager = window.VirtualPhone?.imageGenerationManager;
+        if (imageManager?.resolveReferenceImageDataUrl) {
+            return imageManager.resolveReferenceImageDataUrl(url);
+        }
         const safeUrl = String(url || '').trim();
         if (!safeUrl) return '';
         if (safeUrl.startsWith('data:image/')) return safeUrl;
         const response = await fetch(safeUrl, {
             credentials: 'include',
-            cache: 'no-store'
+            cache: 'force-cache'
         });
         if (!response.ok) {
             throw new Error(`好友参考图读取失败 (${response.status})`);
@@ -4142,7 +4146,11 @@ export class WeiboView {
                 if (imageManager && storage && imageManager.storage !== storage) {
                     imageManager.storage = storage;
                 }
-                referenceImage = String(imageManager?.pickRandomFallbackLibraryImage?.() || '').trim();
+                referenceImage = String(
+                    imageManager?.getStableFallbackLibraryImage?.(contact, wechatData)
+                    || imageManager?.pickRandomFallbackLibraryImage?.()
+                    || ''
+                ).trim();
                 if (!referenceImage) return;
             } else {
                 return;

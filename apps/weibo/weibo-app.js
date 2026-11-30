@@ -13,7 +13,7 @@
 // 微博APP - 主控制器
 // ========================================
 import { WeiboData } from './weibo-data.js';
-import { WeiboView } from './weibo-view.js?v=1.5.6&r=20260929-seedream-edit';
+import { WeiboView } from './weibo-view.js?v=1.5.8&r=20261201-sex-count';
 
 export class WeiboApp {
     constructor(phoneShell, storage) {

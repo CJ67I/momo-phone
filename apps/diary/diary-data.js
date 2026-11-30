@@ -877,12 +877,16 @@ export class DiaryData {
     }
 
     async _imageUrlToDiaryReferenceDataUrl(url) {
+        const imageManager = window.VirtualPhone?.imageGenerationManager;
+        if (imageManager?.resolveReferenceImageDataUrl) {
+            return imageManager.resolveReferenceImageDataUrl(url);
+        }
         const safeUrl = String(url || '').trim();
         if (!safeUrl) return '';
         if (safeUrl.startsWith('data:image/')) return safeUrl;
         const response = await fetch(safeUrl, {
             credentials: 'include',
-            cache: 'no-store'
+            cache: 'force-cache'
         });
         if (!response.ok) throw new Error(`个人形象参考图读取失败 (${response.status})`);
         const blob = await response.blob();

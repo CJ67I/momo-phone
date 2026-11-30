@@ -17,9 +17,9 @@
 import { tokenizeWangxiangTaskTags } from './apps/wangxiang/wangxiang-task-parser.js';
 
 const ST_PHONE_BASE_URL = new URL('./', import.meta.url).href;
-const ST_PHONE_VERSION = '1.5.6';
+const ST_PHONE_VERSION = '1.5.8';
 const ST_PHONE_CSS_REVISION = '20260730-momo-phone';
-const ST_PHONE_HONEY_ASSET_REVISION = '20260929-seedream-edit';
+const ST_PHONE_HONEY_ASSET_REVISION = '20261201-sex-count';
 const ST_PHONE_GLOBAL_CSS_URL = new URL(`./momo-phone.css?v=${ST_PHONE_VERSION}&r=${ST_PHONE_CSS_REVISION}`, import.meta.url).href;
 const ST_PHONE_HONEY_MODULE_URL = new URL(`./apps/honey/honey-app.js?v=${ST_PHONE_VERSION}&r=${ST_PHONE_HONEY_ASSET_REVISION}`, import.meta.url).href;
 const ST_PHONE_HONEY_CSS_URL = new URL(`./apps/honey/honey.css?v=${ST_PHONE_VERSION}&r=${ST_PHONE_HONEY_ASSET_REVISION}`, import.meta.url).href;
@@ -49,11 +49,10 @@ const PHONE_TRIPLE_TAP_ENABLED_KEY = 'phone-triple-tap-enabled';
 const WECHAT_MESSAGE_SOUND_URL = new URL('./assets/sounds/iphone-message-notification.mp3', ST_PHONE_BASE_URL).href;
 const ST_PHONE_CURRENT_UPDATE = {
     version: ST_PHONE_VERSION,
-    date: '2026-09-29',
+    date: '2026-12-01',
     items: [
-        '【修复】Seedream 有参考图时会改写为编辑向提示词，并关闭 thinking，提高按参考图锁脸效果。',
-        '【修复】微信/朋友圈联系人匹配与不支持参考图的供应商会明确报错。',
-        '【修复】版本号提升到 1.5.6，便于扩展检测到这次更新。'
+        '【新增】微信联系人支持性行为实时计数：可自定义模板，AI 用隐藏标签增量更新，个人页可查看与纠错。',
+        '【优化】线上/线下均会解析计数标签；支持单条上限与聊天内记录提示。'
     ]
 };
 
@@ -1047,7 +1046,7 @@ if (window.GGP_MomoPhone_Loaded) {
             import('./config/time-manager.js'),    // 👈 取消懒加载
         import('./config/prompt-manager.js?v=20260726-video-background'),  // 👈 取消懒加载
             import('./config/tts-manager.js?v=20260607-mimo-relay-worker'),
-        import('./config/image-generation-manager.js?v=1.5.6&r=20260929-seedream-edit'),
+        import('./config/image-generation-manager.js?v=1.5.8&r=20261201-sex-count'),
             import('./config/worldbook-manager.js')
         ]);
 
@@ -1123,7 +1122,7 @@ if (window.GGP_MomoPhone_Loaded) {
     // 🔥 按需加载设置模块
     async function loadSettingsModule() {
         if (!SettingsApp) {
-            const module = await import('./apps/settings/settings-app.js?v=20260929-image-library');
+            const module = await import('./apps/settings/settings-app.js?v=1.5.8&r=20261201-sex-count');
             SettingsApp = module.SettingsApp;
         }
         return SettingsApp;
@@ -5064,7 +5063,7 @@ if (window.GGP_MomoPhone_Loaded) {
 
     async function ensureWechatAppForBackground() {
         try {
-            const module = await import('./apps/wechat/wechat-app.js?v=1.5.6&r=20260929-seedream-edit');
+            const module = await import('./apps/wechat/wechat-app.js?v=1.5.8&r=20261201-sex-count');
             if (!window.VirtualPhone) window.VirtualPhone = {};
             if (!window.VirtualPhone.wechatApp) {
                 window.VirtualPhone.wechatApp = new module.WechatApp(phoneShell, storage);
@@ -6643,6 +6642,45 @@ if (window.GGP_MomoPhone_Loaded) {
                     cleanContent = cleanContent.substring(data.contact.length + 1).trim();
                 }
 
+                // 线下正文：抽出性行为增量标签并累加（入库前完成，避免气泡露出标签）
+                if (messageSender !== 'me' && String(cleanContent || '').includes('性行为') && typeof wechatData.extractSexActDeltaTags === 'function') {
+                    try {
+                        const extracted = wechatData.extractSexActDeltaTags(cleanContent);
+                        const deltas = extracted?.deltas && typeof extracted.deltas === 'object' ? extracted.deltas : {};
+                        if (Object.keys(deltas).length > 0) {
+                            const actorName = String(extracted.actorName || messageSender || data.contact || '').trim();
+                            const targetContact = wechatData.findContactByNameLoose?.(actorName, { includeChats: false })
+                                || wechatData.getContactByName?.(actorName)
+                                || wechatData.getContact?.(chat.contactId)
+                                || wechatData._findContactForSexCounts?.(actorName)
+                                || null;
+                            if (targetContact) {
+                                const appliedResult = wechatData.applySexCountDeltas(targetContact.id || targetContact.name, deltas) || {};
+                                const applied = appliedResult.applied && typeof appliedResult.applied === 'object' ? appliedResult.applied : {};
+                                if (Object.keys(applied).length > 0 && wechatData.isSexCountNotifyEnabled?.()) {
+                                    const summary = Object.keys(applied).map(key => `${key}+${applied[key]}`).join('，');
+                                    wechatData.addMessage(chat.id, {
+                                        from: 'system',
+                                        type: 'system',
+                                        content: `记录：${summary}`,
+                                        tavernMessageIndex: data.tavernMessageIndex,
+                                        batchId: data.batchId,
+                                        fromMainChatTag: true
+                                    });
+                                }
+                            }
+                            cleanContent = extracted?.text ?? cleanContent;
+                        } else if (extracted?.text !== undefined) {
+                            cleanContent = extracted.text;
+                        }
+                    } catch (sexActOfflineError) {
+                        console.warn('线下性行为计数标签解析失败:', sexActOfflineError);
+                    }
+                }
+                if (!String(cleanContent || '').trim()) {
+                    return;
+                }
+
                 // 🔥 存储消息到数据层（带上 batchId 和历史标记）
                 const sourceOrder = Number.isFinite(Number(msg.sourceOrder)) ? Number(msg.sourceOrder) : index;
                 const added = wechatData.addMessage(chat.id, {
@@ -7352,7 +7390,7 @@ if (window.GGP_MomoPhone_Loaded) {
     }
 
     async function ensureWangxiangApp() {
-        const module = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.6&r=20260929-seedream-edit');
+        const module = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count');
         if (!window.VirtualPhone.wangxiangApp) {
             window.VirtualPhone.wangxiangApp = new module.WangxiangApp(phoneShell, storage);
         }
@@ -7745,7 +7783,7 @@ if (window.GGP_MomoPhone_Loaded) {
                 const triggerChatLength = Array.isArray(triggerCtx?.chat) ? triggerCtx.chat.length : 0;
                 if (triggerChatLength > 0) {
                     // 懒加载 DiaryData 检查楼层差
-                    import('./apps/diary/diary-data.js?v=1.5.6&r=20260929-seedream-edit').then(module => {
+                    import('./apps/diary/diary-data.js?v=1.5.8&r=20261201-sex-count').then(module => {
                         const diaryData = window.VirtualPhone.diaryApp?.diaryData
                             || new module.DiaryData(storage);
                         const diaryConfig = diaryData.getAutoSettings();
@@ -7806,7 +7844,7 @@ if (window.GGP_MomoPhone_Loaded) {
         }
 
         try {
-            const module = await import('./apps/wechat/wechat-app.js?v=1.5.6&r=20260929-seedream-edit');
+            const module = await import('./apps/wechat/wechat-app.js?v=1.5.8&r=20261201-sex-count');
             if (!window.VirtualPhone) window.VirtualPhone = {};
 
             // 单例复用
@@ -8462,7 +8500,7 @@ if (window.GGP_MomoPhone_Loaded) {
                         window.VirtualPhone.settingsApp.render();
                     });
                 } else if (appId === 'wechat') {
-                    import('./apps/wechat/wechat-app.js?v=1.5.6&r=20260929-seedream-edit')
+                    import('./apps/wechat/wechat-app.js?v=1.5.8&r=20261201-sex-count')
                         .then(module => {
                             try {
                                 // 🔥 单例模式：只在第一次打开时创建微信实例，拒绝重复绑定事件
@@ -8514,7 +8552,7 @@ if (window.GGP_MomoPhone_Loaded) {
                             phoneShell?.showNotification('错误', '微信模块加载失败', '❌');
                         });
                 } else if (appId === 'diary') {
-                    import('./apps/diary/diary-app.js?v=1.5.6&r=20260929-seedream-edit')
+                    import('./apps/diary/diary-app.js?v=1.5.8&r=20261201-sex-count')
                         .then(module => {
                             try {
                                 if (!window.VirtualPhone.diaryApp) {
@@ -8570,7 +8608,7 @@ if (window.GGP_MomoPhone_Loaded) {
                             phoneShell?.showNotification('错误', '音乐模块加载失败', '❌');
                         });
                 } else if (appId === 'weibo') {
-                    import('./apps/weibo/weibo-app.js?v=1.5.6&r=20260929-seedream-edit')
+                    import('./apps/weibo/weibo-app.js?v=1.5.8&r=20261201-sex-count')
                         .then(module => {
                             try {
                                 if (!window.VirtualPhone.weiboApp) {
@@ -8632,7 +8670,7 @@ if (window.GGP_MomoPhone_Loaded) {
                             phoneShell?.showNotification('错误', '魔坊模块加载失败', '❌');
                         });
                 } else if (appId === 'wangxiang') {
-                    import('./apps/wangxiang/wangxiang-app.js?v=1.5.6&r=20260929-seedream-edit')
+                    import('./apps/wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count')
                         .then(async module => {
                             try {
                                 if (!window.VirtualPhone.wangxiangApp) {
@@ -10062,7 +10100,7 @@ if (window.GGP_MomoPhone_Loaded) {
                                         if (diaryInjectEnabled) {
                                             let diaryData = window.VirtualPhone?.diaryApp?.diaryData || null;
                                             if (!diaryData) {
-                                                const diaryModule = await import('./apps/diary/diary-data.js?v=1.5.6&r=20260929-seedream-edit');
+                                                const diaryModule = await import('./apps/diary/diary-data.js?v=1.5.8&r=20261201-sex-count');
                                                 diaryData = new diaryModule.DiaryData(storage);
                                             }
                                             diaryHistoryContent = diaryData?.buildOfflineInjectionContent?.() || '';
@@ -10129,7 +10167,7 @@ if (window.GGP_MomoPhone_Loaded) {
                                                 const parsed = typeof saved === 'string' ? JSON.parse(saved) : saved;
                                                 managedTasks = Array.isArray(parsed) ? parsed : [];
                                             }
-                                            const wangxiangModule = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.6&r=20260929-seedream-edit');
+                                            const wangxiangModule = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count');
                                             wangxiangTaskContent = wangxiangModule.buildWangxiangTaskInjectionContent(managedTasks);
                                         }
                                     } catch (e) {
@@ -10151,7 +10189,7 @@ if (window.GGP_MomoPhone_Loaded) {
                                                 const parsed = typeof saved === 'string' ? JSON.parse(saved) : saved;
                                                 orders = Array.isArray(parsed) ? parsed : [];
                                             }
-                                            const wangxiangModule = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.6&r=20260929-seedream-edit');
+                                            const wangxiangModule = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count');
                                             const currentUserName = String(SillyTavern?.getContext?.()?.name1 || '用户');
                                             wangxiangOrderContent = wangxiangModule.buildWangxiangOrderInjectionContent(orders, currentUserName);
                                         }
