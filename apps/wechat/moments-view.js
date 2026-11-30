@@ -1116,10 +1116,11 @@ export class MomentsView {
         }
         try {
             const image = await this._imageUrlToMomentReferenceDataUrl(referenceImage);
-            return [{ image: image || referenceImage, strength, informationExtracted }];
+            if (!image) throw new Error('参考图为空');
+            return [{ image, strength, informationExtracted }];
         } catch (err) {
-            console.warn('[Moments NAI] 个人形象参考图预读失败，将把原图交给生图接口:', err);
-            return [{ image: referenceImage, strength, informationExtracted }];
+            console.warn('[Moments NAI] 个人形象参考图预读失败，已跳过参考图:', err);
+            return [];
         }
     }
 

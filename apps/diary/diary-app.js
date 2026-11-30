@@ -13,7 +13,7 @@
 // 📔 日记APP - 核心控制器
 // ========================================
 
-import { DiaryData } from './diary-data.js?v=1.5.8&r=20261201-sex-count';
+import { DiaryData } from './diary-data.js?v=1.5.9&r=20261201-sex-fix';
 import { DiaryView } from './diary-view.js';
 
 export class DiaryApp {

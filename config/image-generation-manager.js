@@ -903,6 +903,76 @@ export class ImageGenerationManager {
         return pickedUrl;
     }
 
+    _extractManagedBackgroundFilename(url = '') {
+        const raw = String(url || '').trim();
+        if (!raw) return '';
+        try {
+            const parsed = /^https?:\/\//i.test(raw) ? new URL(raw) : null;
+            const path = parsed ? parsed.pathname : raw.split('?')[0];
+            const match = String(path || '').match(/\/backgrounds\/([^/]+)$/i);
+            if (match?.[1]) return decodeURIComponent(match[1]);
+            if (/^backgrounds\//i.test(path)) return decodeURIComponent(path.replace(/^backgrounds\//i, ''));
+        } catch (e) { /* ignore */ }
+        return '';
+    }
+
+    _buildManagedBackgroundFetchCandidates(url = '') {
+        const safeUrl = String(url || '').trim();
+        if (!safeUrl) return [];
+        if (safeUrl.startsWith('data:image/')) return [safeUrl];
+        const candidates = [];
+        const push = (value) => {
+            const next = String(value || '').trim();
+            if (!next || candidates.includes(next)) return;
+            candidates.push(next);
+        };
+        push(safeUrl.startsWith('backgrounds/') ? `/${safeUrl}` : safeUrl);
+        const filename = this._extractManagedBackgroundFilename(safeUrl);
+        if (filename) {
+            const encoded = encodeURIComponent(filename);
+            push(`/backgrounds/${encoded}`);
+            push(`/thumbnail?type=bg&file=${encoded}`);
+            push(`/thumbnail?file=${encoded}&type=bg`);
+            // 部分环境未编码也能命中
+            push(`/backgrounds/${filename}`);
+            push(`/thumbnail?type=bg&file=${filename}`);
+        }
+        return candidates;
+    }
+
+    async fetchManagedBackgroundBlob(url = '', options = {}) {
+        const candidates = this._buildManagedBackgroundFetchCandidates(url);
+        if (!candidates.length) return null;
+        let lastError = null;
+        for (const candidate of candidates) {
+            try {
+                if (candidate.startsWith('data:image/')) {
+                    const response = await fetch(candidate, { signal: options.signal });
+                    if (!response.ok) throw new Error(`参考图读取失败 (${response.status})`);
+                    return await response.blob();
+                }
+                const response = await fetch(candidate, {
+                    credentials: 'include',
+                    cache: 'no-store',
+                    signal: options.signal
+                });
+                if (!response.ok) {
+                    lastError = new Error(`参考图读取失败 (${response.status})`);
+                    continue;
+                }
+                const blob = await response.blob();
+                if (!blob || blob.size <= 0) {
+                    lastError = new Error('参考图读取失败：空文件');
+                    continue;
+                }
+                return blob;
+            } catch (err) {
+                lastError = err;
+            }
+        }
+        throw lastError || new Error('参考图读取失败');
+    }
+
     async resolveReferenceImageDataUrl(url = '') {
         const safeUrl = String(url || '').trim();
         if (!safeUrl) return '';
@@ -919,14 +989,7 @@ export class ImageGenerationManager {
         if (inflight) return inflight;
 
         const loadPromise = (async () => {
-            const response = await fetch(safeUrl, {
-                credentials: 'include',
-                cache: 'force-cache'
-            });
-            if (!response.ok) {
-                throw new Error(`个人形象参考图读取失败 (${response.status})`);
-            }
-            const blob = await response.blob();
+            const blob = await this.fetchManagedBackgroundBlob(safeUrl);
             const dataUrl = this._blobToDataUrl
                 ? await this._blobToDataUrl(blob)
                 : await new Promise((resolve, reject) => {
@@ -4373,14 +4436,7 @@ export class ImageGenerationManager {
             const response = await fetch(`data:image/png;base64,${compact}`, { signal });
             return response.blob();
         }
-        const url = value.startsWith('backgrounds/') ? `/${value}` : value;
-        const response = await fetch(url, {
-            credentials: 'include',
-            cache: 'no-store',
-            signal
-        });
-        if (!response.ok) throw new Error(`参考图读取失败 (${response.status})`);
-        return response.blob();
+        return this.fetchManagedBackgroundBlob(value, { signal });
     }
 
     async _compressSeedreamReferenceBlob(blob) {

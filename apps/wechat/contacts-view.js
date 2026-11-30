@@ -594,6 +594,8 @@ export class ContactsView {
         const sexCountEnabled = !!this.app.wechatData?.isContactSexCountEnabled?.(safeContactId);
         const sexActTemplate = this.app.wechatData?.getSexActTemplate?.() || ['戴套做爱', '内射', '乳交', '口交', '后入'];
         const sexCounts = this.app.wechatData?.getContactSexCounts?.(safeContactId) || {};
+        const relationTypes = this.app.wechatData?.getRelationTypeTemplate?.() || ['恋人', '暧昧', '炮友', '情人', '前任', '夫妻', '包养'];
+        const relationships = this.app.wechatData?.getContactRelationships?.(safeContactId, { force: true }) || [];
         const referencePreviewStyle = referenceImage
             ? `background-image:url('${this._escapeAttr(`${referenceImage}${referenceImage.includes('?') ? '&' : '?'}t=${Date.now()}`)}'); background-size:cover; background-position:center;`
             : '';
@@ -620,6 +622,27 @@ export class ContactsView {
                     <button type="button" class="edit-contact-sex-minus" data-key="${safeKey}" style="width:26px; height:26px; border:none; border-radius:6px; ${buttonStyle} cursor:pointer;">−</button>
                     <input type="number" class="edit-contact-sex-count-input" data-key="${safeKey}" min="0" step="1" value="${count}" style="width:52px; height:26px; text-align:center; ${softFieldStyle} border-radius:6px; font-size:12px; box-sizing:border-box;">
                     <button type="button" class="edit-contact-sex-plus" data-key="${safeKey}" style="width:26px; height:26px; border:none; border-radius:6px; ${buttonStyle} cursor:pointer;">+</button>
+                </div>
+            `;
+        }).join('');
+        const relationTypeOptionsHtml = relationTypes.map((type) =>
+            `<option value="${this._escapeAttr(type)}">${this._escapeHtml(type)}</option>`
+        ).join('');
+        const relationshipRowsHtml = relationships.map((rel) => {
+            const id = this._escapeAttr(rel.id || '');
+            const vis = String(rel.visibility || '') === 'hidden' ? '暗' : '明';
+            const type = this._escapeHtml(rel.type || '关系');
+            const partner = this._escapeHtml(rel.partnerName || '未知');
+            const source = String(rel.source || '') === 'manual' ? '手改' : '剧情';
+            return `
+                <div class="edit-contact-relationship-row" data-id="${id}" style="display:flex; align-items:center; gap:6px; margin-bottom:6px; font-size:12px; color:#333;">
+                    <div style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                        <span style="display:inline-block; min-width:18px; color:${vis === '暗' ? '#c45600' : '#07c160'};">${vis}</span>
+                        ${type} · ${partner}
+                        <span style="color:#999; font-size:10px; margin-left:4px;">${source}</span>
+                    </div>
+                    <button type="button" class="edit-contact-relationship-toggle" data-id="${id}" style="padding:3px 7px; ${buttonStyle} border-radius:5px; font-size:11px; cursor:pointer;">切明/暗</button>
+                    <button type="button" class="edit-contact-relationship-delete" data-id="${id}" style="padding:3px 7px; border:none; border-radius:5px; background:#fff1f0; color:#d93025; font-size:11px; cursor:pointer;">删</button>
                 </div>
             `;
         }).join('');
@@ -717,6 +740,27 @@ export class ContactsView {
                         </div>
 
                         <div style="margin-top: 15px; border-top: 1px solid #f0f0f0; padding-top: 15px;">
+                            <div style="font-size: 12px; color: #000; font-weight: 500; margin-bottom: 6px;">关系身份（明/暗）</div>
+                            <div style="font-size: 10px; color: #999; line-height: 1.4; margin-bottom: 8px;">
+                                剧情标签 <b>[关系|明/暗|类型|对方]</b> 会自动建档；也可在此手动增改。女性角色的暗性关系会随剧情日期按天随机累加性经历。
+                            </div>
+                            <div id="edit-contact-relationship-list">
+                                ${relationshipRowsHtml || '<div style="font-size:11px; color:#999; margin-bottom:6px;">暂无关系，可手动添加或等剧情自动建立。</div>'}
+                            </div>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:6px;">
+                                <select id="edit-contact-relationship-type" style="flex:1; min-width:88px; height:28px; ${softFieldStyle} border-radius:6px; font-size:12px;">
+                                    ${relationTypeOptionsHtml}
+                                </select>
+                                <input id="edit-contact-relationship-partner" type="text" placeholder="对方名字" style="flex:1.2; min-width:96px; height:28px; padding:0 8px; ${softFieldStyle} border-radius:6px; font-size:12px; box-sizing:border-box;">
+                                <select id="edit-contact-relationship-visibility" style="width:64px; height:28px; ${softFieldStyle} border-radius:6px; font-size:12px;">
+                                    <option value="open">明</option>
+                                    <option value="hidden">暗</option>
+                                </select>
+                                <button type="button" id="edit-contact-relationship-add" style="padding:5px 9px; ${buttonStyle} border-radius:5px; font-size:11px; cursor:pointer;">添加</button>
+                            </div>
+                        </div>
+
+                        <div style="margin-top: 15px; border-top: 1px solid #f0f0f0; padding-top: 15px;">
                             <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px;">
                                 <div style="font-size: 12px; color: #000; font-weight: 500;">性行为次数统计</div>
                                 <label style="display:flex; align-items:center; gap:6px; font-size:11px; color:#666; flex:0 0 auto;">
@@ -725,11 +769,14 @@ export class ContactsView {
                                 </label>
                             </div>
                             <div style="font-size: 10px; color: #999; line-height: 1.4; margin-bottom: 8px;">
-                                开启后，聊天中 AI 可用 <b>[性行为|项+1]</b> 自动累加；下方可手动纠错。模板在微信设置中编辑。
+                                开启后会统计：① AI 的 <b>[性行为|项+1]</b> 标签；② 聊天正文里出现的模板关键词。也可用下方按钮从历史聊天回填。模板在微信设置中编辑。
                             </div>
                             <div id="edit-contact-sex-count-panel" style="${sexCountEnabled ? '' : 'opacity:0.45; pointer-events:none;'}">
                                 ${sexCountRowsHtml || '<div style="font-size:11px; color:#999;">暂无模板项，请先到微信设置添加。</div>'}
-                                <button type="button" id="edit-contact-sex-count-reset" style="margin-top:4px; padding:5px 9px; ${buttonStyle} border-radius:5px; font-size:11px; cursor:pointer;">全部归零</button>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
+                                    <button type="button" id="edit-contact-sex-count-backfill" style="padding:5px 9px; ${buttonStyle} border-radius:5px; font-size:11px; cursor:pointer;">从聊天记录回填</button>
+                                    <button type="button" id="edit-contact-sex-count-reset" style="padding:5px 9px; ${buttonStyle} border-radius:5px; font-size:11px; cursor:pointer;">全部归零</button>
+                                </div>
                             </div>
                         </div>
 
@@ -1136,6 +1183,60 @@ export class ContactsView {
             flushReferenceAutosave().catch(e => console.warn('专属生图Tag保存失败:', e));
         });
 
+        const refreshRelationshipEditor = () => {
+            this.showEditContact(safeContactId);
+        };
+        query('#edit-contact-relationship-add')?.addEventListener('click', () => {
+            const type = String(query('#edit-contact-relationship-type')?.value || '').trim();
+            const partnerName = String(query('#edit-contact-relationship-partner')?.value || '').trim();
+            const visibility = String(query('#edit-contact-relationship-visibility')?.value || 'open').trim() === 'hidden' ? 'hidden' : 'open';
+            if (!type || !partnerName) {
+                this.app.phoneShell.showNotification('提示', '请填写关系类型和对方名字', '⚠️');
+                return;
+            }
+            const saved = this.app.wechatData.upsertContactRelationship?.(safeContactId, {
+                type,
+                partnerName,
+                visibility,
+                source: 'manual'
+            });
+            if (!saved) {
+                this.app.phoneShell.showNotification('失败', '未能保存关系', '❌');
+                return;
+            }
+            this.app.phoneShell.showNotification('已保存', `${visibility === 'hidden' ? '暗' : '明'}${type}·${partnerName}`, '✅');
+            refreshRelationshipEditor();
+        });
+        queryAll('.edit-contact-relationship-toggle').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const id = String(btn.dataset.id || '').trim();
+                if (!id) return;
+                const list = this.app.wechatData.getContactRelationships?.(safeContactId, { force: true }) || [];
+                const current = list.find(item => String(item?.id || '') === id);
+                if (!current) return;
+                const nextVis = String(current.visibility || '') === 'hidden' ? 'open' : 'hidden';
+                this.app.wechatData.upsertContactRelationship?.(safeContactId, {
+                    id: current.id,
+                    type: current.type,
+                    partnerName: current.partnerName,
+                    partnerContactId: current.partnerContactId,
+                    visibility: nextVis,
+                    sexual: current.sexual,
+                    source: 'manual',
+                    note: current.note
+                });
+                refreshRelationshipEditor();
+            });
+        });
+        queryAll('.edit-contact-relationship-delete').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const id = String(btn.dataset.id || '').trim();
+                if (!id) return;
+                this.app.wechatData.removeContactRelationship?.(safeContactId, id);
+                refreshRelationshipEditor();
+            });
+        });
+
         const syncSexCountPanelState = () => {
             const enabled = !!query('#edit-contact-sex-count-enabled')?.checked;
             const panel = query('#edit-contact-sex-count-panel');
@@ -1154,6 +1255,40 @@ export class ContactsView {
             const enabled = !!e.target.checked;
             this.app.wechatData.setContactSexCountEnabled?.(safeContactId, enabled);
             syncSexCountPanelState();
+            if (enabled) {
+                const result = this.app.wechatData.backfillSexCountsFromChatHistory?.(safeContactId) || {};
+                const applied = result.applied && typeof result.applied === 'object' ? result.applied : {};
+                Object.keys(applied).forEach((key) => {
+                    const counts = this.app.wechatData.getContactSexCounts?.(safeContactId) || {};
+                    writeSexCountInput(key, counts[key] || 0);
+                });
+                (this.app.wechatData.getSexActTemplate?.() || []).forEach((key) => {
+                    const counts = this.app.wechatData.getContactSexCounts?.(safeContactId) || {};
+                    writeSexCountInput(key, counts[key] || 0);
+                });
+                const hit = Object.keys(applied).length;
+                this.app.phoneShell.showNotification(
+                    '已开启',
+                    hit > 0 ? `已从历史聊天回填 ${hit} 类行为` : '已开启；暂未从历史中匹配到模板词，后续对话会继续统计',
+                    '✅'
+                );
+            }
+        });
+        query('#edit-contact-sex-count-backfill')?.addEventListener('click', () => {
+            const result = this.app.wechatData.backfillSexCountsFromChatHistory?.(safeContactId) || {};
+            const applied = result.applied && typeof result.applied === 'object' ? result.applied : {};
+            (this.app.wechatData.getSexActTemplate?.() || []).forEach((key) => {
+                const counts = this.app.wechatData.getContactSexCounts?.(safeContactId) || {};
+                writeSexCountInput(key, counts[key] || 0);
+            });
+            const hit = Object.keys(applied).length;
+            this.app.phoneShell.showNotification(
+                hit > 0 ? '回填完成' : '未匹配到新内容',
+                hit > 0
+                    ? Object.keys(applied).map(k => `${k}+${applied[k]}`).join('，')
+                    : '历史消息中没有尚未统计的模板关键词',
+                hit > 0 ? '✅' : 'ℹ️'
+            );
         });
         queryAll('.edit-contact-sex-minus').forEach((btn) => {
             btn.addEventListener('click', () => {

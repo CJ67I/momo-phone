@@ -10,10 +10,10 @@
  * Copyright (c) yuzuki. All rights reserved.
  * ======================================================== */
 // 微信APP主程序
-import { ChatView } from './chat-view.js?v=1.5.8&r=20261201-sex-count';
-import { ContactsView } from './contacts-view.js?v=1.5.8&r=20261201-sex-count';
-import { MomentsView } from './moments-view.js?v=1.5.8&r=20261201-sex-count';
-import { WechatData } from './wechat-data.js?v=1.5.8&r=20261201-sex-count';
+import { ChatView } from './chat-view.js?v=1.5.9&r=20261201-sex-fix';
+import { ContactsView } from './contacts-view.js?v=1.5.9&r=20261201-sex-fix';
+import { MomentsView } from './moments-view.js?v=1.5.9&r=20261201-sex-fix';
+import { WechatData } from './wechat-data.js?v=1.5.9&r=20261201-sex-fix';
 import { ImageCropper } from '../settings/image-cropper.js';
 import { formatWechatChatListTime } from './chat-list-time.js?v=20260717-wechat-list-time';
 import {
@@ -6554,6 +6554,57 @@ export class WechatApp {
                     </div>
                 </div>
 
+                <!-- 关系身份设置 -->
+                <div style="background: #fff; border-radius: 12px; margin: 15px; padding: 15px;">
+                    <div style="font-size: 14px; font-weight: 600; color: #333; margin-bottom: 8px;">
+                        关系身份（明/暗）
+                    </div>
+                    <div style="font-size: 12px; color: #888; line-height: 1.45; margin-bottom: 10px;">
+                        AI 可用 <b>[关系|明|恋人|对方]</b> / <b>[关系|暗|炮友|对方]</b> 自动建档；联系人页可手改。暗性关系会随剧情日期按天随机增加性经历。
+                    </div>
+                    <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:#444; margin-bottom:10px;">
+                        <input type="checkbox" id="wechat-relationship-show-hidden-input" ${this.wechatData.isRelationshipShowHiddenEnabled?.() ? 'checked' : ''}>
+                        向 AI 提示词展示暗关系
+                    </label>
+                    <div style="font-size: 12px; color: #666; margin-bottom: 6px;">关系类型模板（每行一个）</div>
+                    <textarea id="wechat-relation-type-template-input" placeholder="恋人&#10;暧昧&#10;炮友&#10;情人&#10;前任&#10;夫妻&#10;包养" style="
+                        width: 100%;
+                        min-height: 72px;
+                        padding: 8px 10px;
+                        border: 1px solid #e5e5e5;
+                        border-radius: 8px;
+                        font-size: 13px;
+                        line-height: 1.4;
+                        resize: vertical;
+                        box-sizing: border-box;
+                        font-family: inherit;
+                    ">${escapeChatCssHtml((this.wechatData.getRelationTypeTemplate?.() || []).join('\n'))}</textarea>
+                    <div style="font-size: 12px; color: #666; margin: 10px 0 6px;">暗关系按天结算的性关系类型</div>
+                    <textarea id="wechat-sexual-relation-types-input" placeholder="炮友&#10;情人&#10;包养&#10;约炮对象&#10;性伴侣" style="
+                        width: 100%;
+                        min-height: 64px;
+                        padding: 8px 10px;
+                        border: 1px solid #e5e5e5;
+                        border-radius: 8px;
+                        font-size: 13px;
+                        line-height: 1.4;
+                        resize: vertical;
+                        box-sizing: border-box;
+                        font-family: inherit;
+                    ">${escapeChatCssHtml((this.wechatData.getSexualRelationTypes?.() || []).join('\n'))}</textarea>
+                    <button id="wechat-relationship-settings-save" style="
+                        width: 100%;
+                        margin-top: 10px;
+                        padding: 10px 12px;
+                        border: none;
+                        border-radius: 8px;
+                        background: #07c160;
+                        color: #fff;
+                        font-size: 13px;
+                        cursor: pointer;
+                    ">保存关系设置</button>
+                </div>
+
                 <!-- 性行为次数统计模板 -->
                 <div style="background: #fff; border-radius: 12px; margin: 15px; padding: 15px;">
                     <div style="font-size: 14px; font-weight: 600; color: #333; margin-bottom: 8px;">
@@ -6774,6 +6825,19 @@ export class WechatApp {
             this._wechatPanelMode = 'main';
             this.render();
         };
+
+        document.getElementById('wechat-relationship-settings-save')?.addEventListener('click', () => {
+            const splitKeys = (raw) => String(raw || '')
+                .split(/[\n,，;；]+/)
+                .map(item => String(item || '').trim())
+                .filter(Boolean);
+            const showHidden = !!document.getElementById('wechat-relationship-show-hidden-input')?.checked;
+            this.wechatData.setRelationshipShowHiddenEnabled?.(showHidden);
+            this.wechatData.setRelationTypeTemplate?.(splitKeys(document.getElementById('wechat-relation-type-template-input')?.value));
+            this.wechatData.setSexualRelationTypes?.(splitKeys(document.getElementById('wechat-sexual-relation-types-input')?.value));
+            this.phoneShell.showNotification('已保存', '关系身份设置已更新', '✅');
+            this.showSettings();
+        });
 
         document.getElementById('wechat-sex-act-template-save')?.addEventListener('click', () => {
             const raw = String(document.getElementById('wechat-sex-act-template-input')?.value || '');

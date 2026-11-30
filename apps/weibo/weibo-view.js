@@ -1730,7 +1730,7 @@ export class WeiboView {
         try {
             let wechatApp = window.currentWechatApp || window.ggp_currentWechatApp || window.VirtualPhone?.wechatApp || null;
             if (!wechatApp) {
-                const module = await import('../wechat/wechat-app.js?v=1.5.8&r=20261201-sex-count');
+                const module = await import('../wechat/wechat-app.js?v=1.5.9&r=20261201-sex-fix');
                 const phoneShell = window.VirtualPhone?.phoneShell || this.app.phoneShell;
                 const storage = window.VirtualPhone?.storage || this.app.storage;
                 if (!phoneShell || !storage) return;
@@ -4160,24 +4160,18 @@ export class WeiboView {
                 const referenceName = String(contact?.name || name).trim();
                 try {
                     const image = await this._imageUrlToWeiboReferenceDataUrl(referenceImage);
+                    if (!image) throw new Error('参考图为空');
                     return {
                         name: referenceName,
                         reference: {
-                            image: image || referenceImage,
+                            image,
                             strength,
                             informationExtracted
                         }
                     };
                 } catch (error) {
-                    console.warn('[Weibo Image] 好友参考图预读失败，将把原图交给生图接口:', error);
-                    return {
-                        name: referenceName,
-                        reference: {
-                            image: referenceImage,
-                            strength,
-                            informationExtracted
-                        }
-                    };
+                    console.warn('[Weibo Image] 好友参考图预读失败，已跳过该参考图:', error);
+                    return { name: referenceName, error: true };
                 }
             })());
         });

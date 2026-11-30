@@ -4303,32 +4303,48 @@ renderChatRoom(chat) {
     }
 
     /**
-     * 从 AI 原文抽出 [性行为|...] 增量标签，累加到联系人并剥离可见文本。
+     * 从 AI 原文抽出 [性行为|...] 增量标签，并补充正文关键词推断，累加后剥离可见标签。
      */
     _consumeSexActDeltaTagsFromAiText(rawText = '', { targetChat = null, isGroupChat = false } = {}) {
         const data = this.app?.wechatData;
         const source = String(rawText || '');
-        if (!data?.extractSexActDeltaTags) {
+        if (!data?.collectSexActDeltasFromText && !data?.extractSexActDeltaTags) {
             return { text: source, applied: {}, contact: null };
         }
 
-        const extracted = data.extractSexActDeltaTags(source);
-        const deltas = extracted?.deltas && typeof extracted.deltas === 'object' ? extracted.deltas : {};
+        const collected = data.collectSexActDeltasFromText
+            ? data.collectSexActDeltasFromText(source)
+            : data.extractSexActDeltaTags(source);
+        const deltas = collected?.deltas && typeof collected.deltas === 'object' ? collected.deltas : {};
         if (Object.keys(deltas).length === 0) {
-            return { text: extracted?.text ?? source, applied: {}, contact: null };
+            return { text: collected?.text ?? source, applied: {}, contact: null };
         }
 
         const contact = this._resolveSexCountTargetContact({
             targetChat,
-            actorName: extracted.actorName,
+            actorName: collected.actorName,
             isGroupChat
         });
         if (!contact) {
-            return { text: extracted.text, applied: {}, contact: null };
+            return { text: collected.text, applied: {}, contact: null };
         }
 
         const result = data.applySexCountDeltas(contact.id || contact.name, deltas) || {};
         const applied = result.applied && typeof result.applied === 'object' ? result.applied : {};
+
+        // 记录已扫描消息，避免之后「回填」重复累加同一条 AI 正文
+        try {
+            const lastMsgs = data.getMessages?.(targetChat?.id) || [];
+            const lastId = String(lastMsgs[lastMsgs.length - 1]?.id || '').trim();
+            if (lastId && Array.isArray(contact.sexCountScannedMessageIds)) {
+                if (!contact.sexCountScannedMessageIds.includes(lastId)) {
+                    contact.sexCountScannedMessageIds.push(lastId);
+                    if (contact.sexCountScannedMessageIds.length > 5000) {
+                        contact.sexCountScannedMessageIds = contact.sexCountScannedMessageIds.slice(-5000);
+                    }
+                }
+            }
+        } catch (e) { /* ignore */ }
 
         if (Object.keys(applied).length > 0
             && data.isSexCountNotifyEnabled?.()
@@ -4348,7 +4364,7 @@ renderChatRoom(chat) {
         }
 
         return {
-            text: extracted.text,
+            text: collected.text,
             applied,
             contact: result.contact || contact
         };
@@ -4363,11 +4379,89 @@ renderChatRoom(chat) {
         const template = data.getSexActTemplate?.() || [];
         if (!Array.isArray(template) || template.length === 0) return '';
         const list = template.join('、');
+        const countsLine = data.buildContactSexCountsLine?.(contact) || '';
         return [
-            '【性行为计数（增量）】',
+            '【性行为计数（增量）——必须遵守】',
             `模板项：${list}`,
-            '仅当本回合确实发生对应行为时，在消息中额外输出一次隐藏标签，格式：[性行为|项+1|项+1]；可写多项。',
-            '只写本回合增量，禁止输出绝对值或复述全部计数；无变化则整段标签都不输出。标签会被系统剥离，用户看不到。'
+            countsLine ? `当前累计：${countsLine.replace(/^性行为计数:\s*/, '')}` : '当前累计：各项均为 0',
+            '本回合若实际发生上述任一行为，必须在该条消息末尾额外输出一次隐藏标签，例如：[性行为|内射+1] 或 [性行为|戴套做爱+1|口交+1]。',
+            '只写本回合增量；禁止输出绝对值；无变化则不要输出该标签。标签会被系统剥离，用户看不到。'
+        ].join('\n');
+    }
+
+    /**
+     * 从 AI 原文抽出 [关系|明/暗|类型|对方] 标签，并补充正文关键词推断。
+     */
+    _consumeRelationshipTagsFromAiText(rawText = '', { targetChat = null, isGroupChat = false } = {}) {
+        const data = this.app?.wechatData;
+        const source = String(rawText || '');
+        if (!data?.collectRelationshipActionsFromText) {
+            return { text: source, applied: [], contact: null };
+        }
+
+        const collected = data.collectRelationshipActionsFromText(source);
+        const actions = Array.isArray(collected?.actions) ? collected.actions : [];
+        if (actions.length === 0) {
+            return { text: collected?.text ?? source, applied: [], contact: null };
+        }
+
+        const contact = this._resolveSexCountTargetContact({
+            targetChat,
+            isGroupChat
+        });
+        if (!contact) {
+            return { text: collected.text, applied: [], contact: null };
+        }
+
+        const result = data.applyRelationshipActions(contact.id || contact.name, actions) || {};
+        const applied = Array.isArray(result.applied) ? result.applied : [];
+
+        if (applied.length > 0 && targetChat?.id) {
+            try {
+                const summary = applied.map((item) => {
+                    if (item.action === 'remove') {
+                        return `解除${item.type || '关系'}·${item.partnerName || ''}`;
+                    }
+                    const vis = String(item.visibility || '') === 'hidden' ? '暗' : '明';
+                    return `${vis}${item.type || '关系'}·${item.partnerName || ''}`;
+                }).filter(Boolean).join('，');
+                if (summary) {
+                    data.addMessage(targetChat.id, {
+                        from: 'system',
+                        type: 'system',
+                        content: `关系更新：${summary}`
+                    });
+                }
+            } catch (e) {
+                console.warn('关系更新系统提示写入失败:', e);
+            }
+        }
+
+        return {
+            text: collected.text,
+            applied,
+            contact: result.contact || contact
+        };
+    }
+
+    _buildRelationshipPromptRules({ targetChat = null, isGroupChat = false } = {}) {
+        if (isGroupChat) return '';
+        const data = this.app?.wechatData;
+        if (!data) return '';
+        const contact = this._resolveSexCountTargetContact({ targetChat, isGroupChat: false });
+        if (!contact) return '';
+        const types = data.getRelationTypeTemplate?.() || [];
+        if (!Array.isArray(types) || types.length === 0) return '';
+        const showHidden = !!data.isRelationshipShowHiddenEnabled?.();
+        const line = data.buildContactRelationshipsLine?.(contact, { includeHidden: showHidden, force: showHidden }) || '';
+        return [
+            '【关系身份标签——必须遵守】',
+            `可用关系类型：${types.join('、')}`,
+            line ? `当前已知：${line.replace(/^关系身份:\s*/, '')}` : '当前已知：暂无',
+            '当剧情中该角色与某人的关系新确立/变更时，在消息末尾额外输出一次隐藏标签：',
+            '[关系|明|恋人|对方名字] 或 [关系|暗|炮友|对方名字]；解除用 [关系|解除|炮友|对方名字]。',
+            '明=公开可谈；暗=隐瞒中。暗且属于性关系类型时，系统会随剧情日期按天自动累加其性经历。',
+            '标签会被系统剥离，用户看不到；无变化则不要输出。'
         ].join('\n');
     }
 
@@ -4445,8 +4539,15 @@ renderChatRoom(chat) {
         const personalImage = String(contact.naiReferenceImage || contact.referenceImage || '').trim();
         const personalDisabled = contact.naiReferenceEnabled === false || contact.naiReferenceEnabled === 'false';
         let referenceImage = '';
+        let usedFallback = false;
         let strength = 0.7;
         let informationExtracted = 1;
+        const imageManager = window.VirtualPhone?.imageGenerationManager;
+        const storage = this.app?.storage || window.VirtualPhone?.storage || null;
+        if (imageManager && storage && imageManager.storage !== storage) {
+            imageManager.storage = storage;
+        }
+        const wechatData = this.app?.wechatData || window.VirtualPhone?.cachedWechatData || null;
         if (personalImage && !personalDisabled) {
             referenceImage = personalImage;
             const rawStrength = Number(contact.naiReferenceStrength ?? 0.7);
@@ -4454,27 +4555,54 @@ renderChatRoom(chat) {
             const rawInfo = Number(contact.naiReferenceInformationExtracted ?? 1);
             informationExtracted = Math.max(0, Math.min(1, Number.isFinite(rawInfo) ? rawInfo : 1));
         } else if (!personalImage) {
-            const imageManager = window.VirtualPhone?.imageGenerationManager;
-            const storage = this.app?.storage || window.VirtualPhone?.storage || null;
-            if (imageManager && storage && imageManager.storage !== storage) {
-                imageManager.storage = storage;
-            }
-            const wechatData = this.app?.wechatData || window.VirtualPhone?.cachedWechatData || null;
             referenceImage = String(
                 imageManager?.getStableFallbackLibraryImage?.(contact, wechatData)
                 || imageManager?.pickRandomFallbackLibraryImage?.()
                 || ''
             ).trim();
+            usedFallback = !!referenceImage;
             if (!referenceImage) return [];
         } else {
             return [];
         }
+
+        const tryRead = async (url) => {
+            const image = await this._imageUrlToWechatReferenceDataUrl(url);
+            if (!image) throw new Error('参考图为空');
+            return image;
+        };
+
         try {
-            const image = await this._imageUrlToWechatReferenceDataUrl(referenceImage);
-            return [{ image: image || referenceImage, strength, informationExtracted }];
+            const image = await tryRead(referenceImage);
+            return [{ image, strength, informationExtracted }];
         } catch (err) {
-            console.warn('[Wechat NAI] 个人形象参考图预读失败，将把原图交给生图接口:', err);
-            return [{ image: referenceImage, strength, informationExtracted }];
+            console.warn('[Wechat NAI] 个人形象参考图预读失败:', err);
+            if (usedFallback && wechatData?.setContactFallbackImage) {
+                // 失效的稳定匹配清掉，改抽一张可用图
+                wechatData.setContactFallbackImage(contact.id || contact.name, '');
+                const retryUrl = String(
+                    imageManager?.getStableFallbackLibraryImage?.(contact, wechatData)
+                    || imageManager?.pickRandomFallbackLibraryImage?.()
+                    || ''
+                ).trim();
+                if (retryUrl && retryUrl !== referenceImage) {
+                    try {
+                        const image = await tryRead(retryUrl);
+                        return [{ image, strength, informationExtracted }];
+                    } catch (retryErr) {
+                        console.warn('[Wechat NAI] 备用图库参考图仍失败:', retryErr);
+                    }
+                }
+            }
+            this.app?.phoneShell?.showNotification?.(
+                '微信',
+                personalImage
+                    ? '个人形象参考图文件丢失或不可访问，请重新上传后再生图'
+                    : '图库参考图不可访问，已跳过参考图本次按纯提示词生图',
+                '⚠️'
+            );
+            // 不要把会 404 的路径继续交给 Seedream，避免“已有参考图但提交失败”
+            return [];
         }
     }
 
@@ -7498,7 +7626,7 @@ renderChatRoom(chat) {
 
     async _ensureWangxiangAppForTaskInvitation() {
         if (window.VirtualPhone?.wangxiangApp) return window.VirtualPhone.wangxiangApp;
-        const module = await import('../wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count');
+        const module = await import('../wangxiang/wangxiang-app.js?v=1.5.9&r=20261201-sex-fix');
         if (!window.VirtualPhone) window.VirtualPhone = {};
         window.VirtualPhone.wangxiangApp = new module.WangxiangApp(
             this.app.phoneShell,
@@ -7692,7 +7820,7 @@ renderChatRoom(chat) {
 
             let weiboApp = window.VirtualPhone?.weiboApp || null;
             if (!weiboApp) {
-                const module = await import('../weibo/weibo-app.js?v=1.5.8&r=20261201-sex-count');
+                const module = await import('../weibo/weibo-app.js?v=1.5.9&r=20261201-sex-fix');
                 const phoneShell = window.VirtualPhone?.phoneShell || this.app.phoneShell;
                 const storage = window.VirtualPhone?.storage || this.app.storage;
                 if (!phoneShell || !storage) return;
@@ -9595,6 +9723,17 @@ renderChatRoom(chat) {
             } catch (sexActError) {
                 console.warn('性行为计数标签解析失败:', sexActError);
             }
+
+            // 关系身份：抽出 [关系|...] 并自动建立/解除
+            try {
+                const relationConsumed = this._consumeRelationshipTagsFromAiText(aiRawText, {
+                    targetChat: targetChat || this.app.currentChat,
+                    isGroupChat
+                });
+                aiRawText = relationConsumed?.text ?? aiRawText;
+            } catch (relationError) {
+                console.warn('关系身份标签解析失败:', relationError);
+            }
             
             let triggerOffline = false;
             const isWechatInteropModeEnabledForOfflineTransfer = () => {
@@ -10791,6 +10930,14 @@ renderChatRoom(chat) {
                 if (currentContact.relation) {
                     contactNotes.push(`关系：${currentContact.relation}`);
                 }
+                const showHiddenRels = !!this.app.wechatData.isRelationshipShowHiddenEnabled?.();
+                const relationshipsLine = this.app.wechatData.buildContactRelationshipsLine?.(currentContact, {
+                    includeHidden: showHiddenRels,
+                    force: showHiddenRels
+                }) || '';
+                if (relationshipsLine) {
+                    contactNotes.push(relationshipsLine);
+                }
                 if (currentContact.sourceApp === 'honey' || currentContact.sourceLabel === '蜜语' || currentContact.sourceLabel === '主播') {
                     contactNotes.push(`来源应用：蜜语`);
                     if (currentContact.sourceLabel === '主播' || String(currentContact.relation || '').includes('主播')) {
@@ -11110,6 +11257,10 @@ renderChatRoom(chat) {
                     const sexActRules = this._buildSexActPromptRules({ targetChat, isGroupChat: false });
                     if (sexActRules) {
                         systemPrompt = `${systemPrompt}\n\n${sexActRules}`;
+                    }
+                    const relationshipRules = this._buildRelationshipPromptRules({ targetChat, isGroupChat: false });
+                    if (relationshipRules) {
+                        systemPrompt = `${systemPrompt}\n\n${relationshipRules}`;
                     }
                 }
             } catch (e) {

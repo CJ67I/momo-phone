@@ -9,7 +9,7 @@
  * 
  * Copyright (c) yuzuki. All rights reserved.
  * ======================================================== */
-import { HoneyView } from './honey-view.js?v=1.5.8&r=20261201-sex-count';
+import { HoneyView } from './honey-view.js?v=1.5.9&r=20261201-sex-fix';
 import { HoneyData } from './honey-data.js?v=1.4.2&r=20260726-video-visibility';
 
 export class HoneyApp {

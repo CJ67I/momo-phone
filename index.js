@@ -17,9 +17,9 @@
 import { tokenizeWangxiangTaskTags } from './apps/wangxiang/wangxiang-task-parser.js';
 
 const ST_PHONE_BASE_URL = new URL('./', import.meta.url).href;
-const ST_PHONE_VERSION = '1.5.8';
+const ST_PHONE_VERSION = '1.6.0';
 const ST_PHONE_CSS_REVISION = '20260730-momo-phone';
-const ST_PHONE_HONEY_ASSET_REVISION = '20261201-sex-count';
+const ST_PHONE_HONEY_ASSET_REVISION = '20261201-relation';
 const ST_PHONE_GLOBAL_CSS_URL = new URL(`./momo-phone.css?v=${ST_PHONE_VERSION}&r=${ST_PHONE_CSS_REVISION}`, import.meta.url).href;
 const ST_PHONE_HONEY_MODULE_URL = new URL(`./apps/honey/honey-app.js?v=${ST_PHONE_VERSION}&r=${ST_PHONE_HONEY_ASSET_REVISION}`, import.meta.url).href;
 const ST_PHONE_HONEY_CSS_URL = new URL(`./apps/honey/honey.css?v=${ST_PHONE_VERSION}&r=${ST_PHONE_HONEY_ASSET_REVISION}`, import.meta.url).href;
@@ -51,8 +51,8 @@ const ST_PHONE_CURRENT_UPDATE = {
     version: ST_PHONE_VERSION,
     date: '2026-12-01',
     items: [
-        '【新增】微信联系人支持性行为实时计数：可自定义模板，AI 用隐藏标签增量更新，个人页可查看与纠错。',
-        '【优化】线上/线下均会解析计数标签；支持单条上限与聊天内记录提示。'
+        '【新增】关系身份系统：剧情标签自动建立明/暗关系，联系人页可手改；暗性关系随剧情日期按天随机累加性经历。',
+        '【新增】微信设置可配置关系类型、性关系类型，以及是否向 AI 展示暗关系。'
     ]
 };
 
@@ -1046,7 +1046,7 @@ if (window.GGP_MomoPhone_Loaded) {
             import('./config/time-manager.js'),    // 👈 取消懒加载
         import('./config/prompt-manager.js?v=20260726-video-background'),  // 👈 取消懒加载
             import('./config/tts-manager.js?v=20260607-mimo-relay-worker'),
-        import('./config/image-generation-manager.js?v=1.5.8&r=20261201-sex-count'),
+        import('./config/image-generation-manager.js?v=1.5.9&r=20261201-sex-fix'),
             import('./config/worldbook-manager.js')
         ]);
 
@@ -1122,7 +1122,7 @@ if (window.GGP_MomoPhone_Loaded) {
     // 🔥 按需加载设置模块
     async function loadSettingsModule() {
         if (!SettingsApp) {
-            const module = await import('./apps/settings/settings-app.js?v=1.5.8&r=20261201-sex-count');
+            const module = await import('./apps/settings/settings-app.js?v=1.5.9&r=20261201-sex-fix');
             SettingsApp = module.SettingsApp;
         }
         return SettingsApp;
@@ -5063,7 +5063,7 @@ if (window.GGP_MomoPhone_Loaded) {
 
     async function ensureWechatAppForBackground() {
         try {
-            const module = await import('./apps/wechat/wechat-app.js?v=1.5.8&r=20261201-sex-count');
+            const module = await import('./apps/wechat/wechat-app.js?v=1.5.9&r=20261201-sex-fix');
             if (!window.VirtualPhone) window.VirtualPhone = {};
             if (!window.VirtualPhone.wechatApp) {
                 window.VirtualPhone.wechatApp = new module.WechatApp(phoneShell, storage);
@@ -6642,39 +6642,84 @@ if (window.GGP_MomoPhone_Loaded) {
                     cleanContent = cleanContent.substring(data.contact.length + 1).trim();
                 }
 
-                // 线下正文：抽出性行为增量标签并累加（入库前完成，避免气泡露出标签）
-                if (messageSender !== 'me' && String(cleanContent || '').includes('性行为') && typeof wechatData.extractSexActDeltaTags === 'function') {
+                // 线下正文：标签增量 + 关键词推断累加（入库前剥离标签）
+                if (messageSender !== 'me' && typeof wechatData.collectSexActDeltasFromText === 'function') {
+                    try {
+                        const collected = wechatData.collectSexActDeltasFromText(cleanContent);
+                        const deltas = collected?.deltas && typeof collected.deltas === 'object' ? collected.deltas : {};
+                        const actorName = String(collected?.actorName || messageSender || data.contact || '').trim();
+                        const targetContact = wechatData.findContactByNameLoose?.(actorName, { includeChats: false })
+                            || wechatData.getContactByName?.(actorName)
+                            || wechatData.getContact?.(chat.contactId)
+                            || wechatData._findContactForSexCounts?.(actorName)
+                            || null;
+                        if (targetContact && Object.keys(deltas).length > 0) {
+                            const appliedResult = wechatData.applySexCountDeltas(targetContact.id || targetContact.name, deltas) || {};
+                            const applied = appliedResult.applied && typeof appliedResult.applied === 'object' ? appliedResult.applied : {};
+                            if (Object.keys(applied).length > 0 && wechatData.isSexCountNotifyEnabled?.()) {
+                                const summary = Object.keys(applied).map(key => `${key}+${applied[key]}`).join('，');
+                                wechatData.addMessage(chat.id, {
+                                    from: 'system',
+                                    type: 'system',
+                                    content: `记录：${summary}`,
+                                    tavernMessageIndex: data.tavernMessageIndex,
+                                    batchId: data.batchId,
+                                    fromMainChatTag: true
+                                });
+                            }
+                        }
+                        if (collected?.text !== undefined) {
+                            cleanContent = collected.text;
+                        }
+                    } catch (sexActOfflineError) {
+                        console.warn('线下性行为计数解析失败:', sexActOfflineError);
+                    }
+                } else if (messageSender !== 'me' && String(cleanContent || '').includes('性行为') && typeof wechatData.extractSexActDeltaTags === 'function') {
                     try {
                         const extracted = wechatData.extractSexActDeltaTags(cleanContent);
-                        const deltas = extracted?.deltas && typeof extracted.deltas === 'object' ? extracted.deltas : {};
-                        if (Object.keys(deltas).length > 0) {
-                            const actorName = String(extracted.actorName || messageSender || data.contact || '').trim();
-                            const targetContact = wechatData.findContactByNameLoose?.(actorName, { includeChats: false })
-                                || wechatData.getContactByName?.(actorName)
-                                || wechatData.getContact?.(chat.contactId)
-                                || wechatData._findContactForSexCounts?.(actorName)
-                                || null;
-                            if (targetContact) {
-                                const appliedResult = wechatData.applySexCountDeltas(targetContact.id || targetContact.name, deltas) || {};
-                                const applied = appliedResult.applied && typeof appliedResult.applied === 'object' ? appliedResult.applied : {};
-                                if (Object.keys(applied).length > 0 && wechatData.isSexCountNotifyEnabled?.()) {
-                                    const summary = Object.keys(applied).map(key => `${key}+${applied[key]}`).join('，');
+                        if (extracted?.text !== undefined) cleanContent = extracted.text;
+                    } catch (e) { /* ignore */ }
+                }
+
+                // 线下正文：关系身份标签/关键词自动建档
+                if (messageSender !== 'me' && typeof wechatData.collectRelationshipActionsFromText === 'function') {
+                    try {
+                        const collectedRel = wechatData.collectRelationshipActionsFromText(cleanContent);
+                        const actions = Array.isArray(collectedRel?.actions) ? collectedRel.actions : [];
+                        const actorName = String(messageSender || data.contact || '').trim();
+                        const targetContact = wechatData.findContactByNameLoose?.(actorName, { includeChats: false })
+                            || wechatData.getContactByName?.(actorName)
+                            || wechatData.getContact?.(chat.contactId)
+                            || wechatData._findContactForSexCounts?.(actorName)
+                            || null;
+                        if (targetContact && actions.length > 0) {
+                            const appliedResult = wechatData.applyRelationshipActions(targetContact.id || targetContact.name, actions) || {};
+                            const applied = Array.isArray(appliedResult.applied) ? appliedResult.applied : [];
+                            if (applied.length > 0) {
+                                const summary = applied.map((item) => {
+                                    if (item.action === 'remove') {
+                                        return `解除${item.type || '关系'}·${item.partnerName || ''}`;
+                                    }
+                                    const vis = String(item.visibility || '') === 'hidden' ? '暗' : '明';
+                                    return `${vis}${item.type || '关系'}·${item.partnerName || ''}`;
+                                }).filter(Boolean).join('，');
+                                if (summary) {
                                     wechatData.addMessage(chat.id, {
                                         from: 'system',
                                         type: 'system',
-                                        content: `记录：${summary}`,
+                                        content: `关系更新：${summary}`,
                                         tavernMessageIndex: data.tavernMessageIndex,
                                         batchId: data.batchId,
                                         fromMainChatTag: true
                                     });
                                 }
                             }
-                            cleanContent = extracted?.text ?? cleanContent;
-                        } else if (extracted?.text !== undefined) {
-                            cleanContent = extracted.text;
                         }
-                    } catch (sexActOfflineError) {
-                        console.warn('线下性行为计数标签解析失败:', sexActOfflineError);
+                        if (collectedRel?.text !== undefined) {
+                            cleanContent = collectedRel.text;
+                        }
+                    } catch (relationOfflineError) {
+                        console.warn('线下关系身份解析失败:', relationOfflineError);
                     }
                 }
                 if (!String(cleanContent || '').trim()) {
@@ -7390,7 +7435,7 @@ if (window.GGP_MomoPhone_Loaded) {
     }
 
     async function ensureWangxiangApp() {
-        const module = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count');
+        const module = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.9&r=20261201-sex-fix');
         if (!window.VirtualPhone.wangxiangApp) {
             window.VirtualPhone.wangxiangApp = new module.WangxiangApp(phoneShell, storage);
         }
@@ -7783,7 +7828,7 @@ if (window.GGP_MomoPhone_Loaded) {
                 const triggerChatLength = Array.isArray(triggerCtx?.chat) ? triggerCtx.chat.length : 0;
                 if (triggerChatLength > 0) {
                     // 懒加载 DiaryData 检查楼层差
-                    import('./apps/diary/diary-data.js?v=1.5.8&r=20261201-sex-count').then(module => {
+                    import('./apps/diary/diary-data.js?v=1.5.9&r=20261201-sex-fix').then(module => {
                         const diaryData = window.VirtualPhone.diaryApp?.diaryData
                             || new module.DiaryData(storage);
                         const diaryConfig = diaryData.getAutoSettings();
@@ -7844,7 +7889,7 @@ if (window.GGP_MomoPhone_Loaded) {
         }
 
         try {
-            const module = await import('./apps/wechat/wechat-app.js?v=1.5.8&r=20261201-sex-count');
+            const module = await import('./apps/wechat/wechat-app.js?v=1.5.9&r=20261201-sex-fix');
             if (!window.VirtualPhone) window.VirtualPhone = {};
 
             // 单例复用
@@ -8500,7 +8545,7 @@ if (window.GGP_MomoPhone_Loaded) {
                         window.VirtualPhone.settingsApp.render();
                     });
                 } else if (appId === 'wechat') {
-                    import('./apps/wechat/wechat-app.js?v=1.5.8&r=20261201-sex-count')
+                    import('./apps/wechat/wechat-app.js?v=1.5.9&r=20261201-sex-fix')
                         .then(module => {
                             try {
                                 // 🔥 单例模式：只在第一次打开时创建微信实例，拒绝重复绑定事件
@@ -8552,7 +8597,7 @@ if (window.GGP_MomoPhone_Loaded) {
                             phoneShell?.showNotification('错误', '微信模块加载失败', '❌');
                         });
                 } else if (appId === 'diary') {
-                    import('./apps/diary/diary-app.js?v=1.5.8&r=20261201-sex-count')
+                    import('./apps/diary/diary-app.js?v=1.5.9&r=20261201-sex-fix')
                         .then(module => {
                             try {
                                 if (!window.VirtualPhone.diaryApp) {
@@ -8608,7 +8653,7 @@ if (window.GGP_MomoPhone_Loaded) {
                             phoneShell?.showNotification('错误', '音乐模块加载失败', '❌');
                         });
                 } else if (appId === 'weibo') {
-                    import('./apps/weibo/weibo-app.js?v=1.5.8&r=20261201-sex-count')
+                    import('./apps/weibo/weibo-app.js?v=1.5.9&r=20261201-sex-fix')
                         .then(module => {
                             try {
                                 if (!window.VirtualPhone.weiboApp) {
@@ -8670,7 +8715,7 @@ if (window.GGP_MomoPhone_Loaded) {
                             phoneShell?.showNotification('错误', '魔坊模块加载失败', '❌');
                         });
                 } else if (appId === 'wangxiang') {
-                    import('./apps/wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count')
+                    import('./apps/wangxiang/wangxiang-app.js?v=1.5.9&r=20261201-sex-fix')
                         .then(async module => {
                             try {
                                 if (!window.VirtualPhone.wangxiangApp) {
@@ -10001,7 +10046,42 @@ if (window.GGP_MomoPhone_Loaded) {
                                                     .replace(/\{\{wechatFriends\}\}/g, wechatFriendsList)
                                                     .replace(/\{\{wechatGroups\}\}/g, wechatGroupsList)
                                                     .replace(/\{\{wechatContacts\}\}/g, wechatContactsList)
-                                                    .replace(/\{\{personalImageTagInfo\}\}/g, personalImageTagInfo);
+                                                    .replace(/\{\{personalImageTagInfo\}\}/g, personalImageTagInfo)
+                                                    .replace(/\{\{sexActTemplateList\}\}/g, (
+                                                        window.VirtualPhone?.wechatApp?.wechatData?.getSexActTemplate?.()
+                                                        || window.VirtualPhone?.cachedWechatData?.getSexActTemplate?.()
+                                                        || []
+                                                    ).join('、') || '无');
+
+                                                // 线下也注入性行为计数规则（仅对已开启统计的好友）
+                                                try {
+                                                    const sexData = window.VirtualPhone?.wechatApp?.wechatData
+                                                        || window.VirtualPhone?.cachedWechatData
+                                                        || null;
+                                                    const sexTemplate = sexData?.getSexActTemplate?.() || [];
+                                                    const enabledSexContacts = (sexData?.getContacts?.() || [])
+                                                        .filter(c => sexData?.isContactSexCountEnabled?.(c.id || c.name))
+                                                        .map(c => String(c?.name || '').trim())
+                                                        .filter(Boolean);
+                                                    if (sexTemplate.length > 0 && enabledSexContacts.length > 0) {
+                                                        wechatPrompt += `\n\n【性行为计数（增量）——必须遵守】\n模板项：${sexTemplate.join('、')}\n已开启统计的好友：${enabledSexContacts.join('、')}\n当这些好友与{{user}}的线下/微信剧情中确实发生对应行为时，在该好友微信消息末尾额外输出一次隐藏标签，例如：[性行为|内射+1]；可写多项。只写本回合增量，禁止绝对值；无变化则不要输出。`;
+                                                    }
+                                                } catch (sexPromptErr) {
+                                                    console.warn('线下性行为计数提示注入失败:', sexPromptErr);
+                                                }
+
+                                                // 线下关系身份标签规则
+                                                try {
+                                                    const relData = window.VirtualPhone?.wechatApp?.wechatData
+                                                        || window.VirtualPhone?.cachedWechatData
+                                                        || null;
+                                                    const relTypes = relData?.getRelationTypeTemplate?.() || [];
+                                                    if (relTypes.length > 0) {
+                                                        wechatPrompt += `\n\n【关系身份标签——必须遵守】\n可用关系类型：${relTypes.join('、')}\n当剧情中某微信好友与某人确立/变更关系时，在该好友微信消息末尾输出隐藏标签：[关系|明|恋人|对方名字] 或 [关系|暗|炮友|对方名字]；解除用 [关系|解除|炮友|对方名字]。明=公开；暗=隐瞒。暗且属于性关系类型时，系统会随剧情日期按天自动累加其性经历。无变化则不要输出。`;
+                                                    }
+                                                } catch (relPromptErr) {
+                                                    console.warn('线下关系身份提示注入失败:', relPromptErr);
+                                                }
                                                 phoneRulesContent += `【微信线下模式】\n${wechatPrompt}\n\n`;
                                             }
                                         } catch (e) {
@@ -10100,7 +10180,7 @@ if (window.GGP_MomoPhone_Loaded) {
                                         if (diaryInjectEnabled) {
                                             let diaryData = window.VirtualPhone?.diaryApp?.diaryData || null;
                                             if (!diaryData) {
-                                                const diaryModule = await import('./apps/diary/diary-data.js?v=1.5.8&r=20261201-sex-count');
+                                                const diaryModule = await import('./apps/diary/diary-data.js?v=1.5.9&r=20261201-sex-fix');
                                                 diaryData = new diaryModule.DiaryData(storage);
                                             }
                                             diaryHistoryContent = diaryData?.buildOfflineInjectionContent?.() || '';
@@ -10167,7 +10247,7 @@ if (window.GGP_MomoPhone_Loaded) {
                                                 const parsed = typeof saved === 'string' ? JSON.parse(saved) : saved;
                                                 managedTasks = Array.isArray(parsed) ? parsed : [];
                                             }
-                                            const wangxiangModule = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count');
+                                            const wangxiangModule = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.9&r=20261201-sex-fix');
                                             wangxiangTaskContent = wangxiangModule.buildWangxiangTaskInjectionContent(managedTasks);
                                         }
                                     } catch (e) {
@@ -10189,7 +10269,7 @@ if (window.GGP_MomoPhone_Loaded) {
                                                 const parsed = typeof saved === 'string' ? JSON.parse(saved) : saved;
                                                 orders = Array.isArray(parsed) ? parsed : [];
                                             }
-                                            const wangxiangModule = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.8&r=20261201-sex-count');
+                                            const wangxiangModule = await import('./apps/wangxiang/wangxiang-app.js?v=1.5.9&r=20261201-sex-fix');
                                             const currentUserName = String(SillyTavern?.getContext?.()?.name1 || '用户');
                                             wangxiangOrderContent = wangxiangModule.buildWangxiangOrderInjectionContent(orders, currentUserName);
                                         }

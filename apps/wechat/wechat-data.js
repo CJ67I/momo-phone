@@ -38,6 +38,19 @@ export class WechatData {
         this.imageGenerationRuntimeId = `wechat_runtime_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
         this.data = this.loadData();
+        this._bindRelationshipTimeListener();
+    }
+
+    _bindRelationshipTimeListener() {
+        if (typeof window === 'undefined' || this._relationshipTimeListenerBound) return;
+        this._relationshipTimeListenerBound = true;
+        window.addEventListener('phone:timeUpdated', (event) => {
+            try {
+                this.settleHiddenRelationshipSexForStoryDate?.(event?.detail?.date);
+            } catch (e) {
+                console.warn('暗关系按天结算失败:', e);
+            }
+        });
     }
 
     _normalizeContactNameKey(name) {
@@ -250,6 +263,10 @@ export class WechatData {
                             sexActTemplate: Array.isArray(data.sexActTemplate) ? data.sexActTemplate : undefined,
                             sexCountPerReplyCap: data.sexCountPerReplyCap,
                             sexCountNotifyEnabled: data.sexCountNotifyEnabled,
+                            relationTypeTemplate: Array.isArray(data.relationTypeTemplate) ? data.relationTypeTemplate : undefined,
+                            sexualRelationTypes: Array.isArray(data.sexualRelationTypes) ? data.sexualRelationTypes : undefined,
+                            relationshipShowHidden: data.relationshipShowHidden,
+                            relationshipLastSettledDateKey: data.relationshipLastSettledDateKey,
                             walletByChat: data.walletByChat || {},
                             walletTransactions,
                             honeyInviteLog: data.honeyInviteLog || []
@@ -283,6 +300,10 @@ export class WechatData {
                         sexActTemplate: Array.isArray(data.sexActTemplate) ? data.sexActTemplate : undefined,
                         sexCountPerReplyCap: data.sexCountPerReplyCap,
                         sexCountNotifyEnabled: data.sexCountNotifyEnabled,
+                        relationTypeTemplate: Array.isArray(data.relationTypeTemplate) ? data.relationTypeTemplate : undefined,
+                        sexualRelationTypes: Array.isArray(data.sexualRelationTypes) ? data.sexualRelationTypes : undefined,
+                        relationshipShowHidden: data.relationshipShowHidden,
+                        relationshipLastSettledDateKey: data.relationshipLastSettledDateKey,
                         walletByChat: walletByChat,
                         walletTransactions,
                         musicListening: data.musicListening || {},
@@ -312,6 +333,10 @@ export class WechatData {
             sexActTemplate: undefined,
             sexCountPerReplyCap: undefined,
             sexCountNotifyEnabled: undefined,
+            relationTypeTemplate: undefined,
+            sexualRelationTypes: undefined,
+            relationshipShowHidden: undefined,
+            relationshipLastSettledDateKey: undefined,
             walletByChat: {},
             walletTransactions: [],
             musicListening: {}
@@ -1294,6 +1319,10 @@ export class WechatData {
                 sexActTemplate: Array.isArray(this.data.sexActTemplate) ? this.data.sexActTemplate : undefined,
                 sexCountPerReplyCap: this.data.sexCountPerReplyCap,
                 sexCountNotifyEnabled: this.data.sexCountNotifyEnabled,
+                relationTypeTemplate: Array.isArray(this.data.relationTypeTemplate) ? this.data.relationTypeTemplate : undefined,
+                sexualRelationTypes: Array.isArray(this.data.sexualRelationTypes) ? this.data.sexualRelationTypes : undefined,
+                relationshipShowHidden: this.data.relationshipShowHidden,
+                relationshipLastSettledDateKey: this.data.relationshipLastSettledDateKey,
                 walletByChat: this.data.walletByChat || {},
                 walletTransactions: this.data.walletTransactions || [],
                 musicListening: this.data.musicListening || {},
@@ -1356,6 +1385,10 @@ export class WechatData {
             sexActTemplate: undefined,
             sexCountPerReplyCap: undefined,
             sexCountNotifyEnabled: undefined,
+            relationTypeTemplate: undefined,
+            sexualRelationTypes: undefined,
+            relationshipShowHidden: undefined,
+            relationshipLastSettledDateKey: undefined,
             walletByChat: {},
             walletTransactions: [],
             musicListening: {}
@@ -2988,6 +3021,631 @@ getWeekday(date) {
             deltas: merged,
             actorName: String(actorName || '').trim()
         };
+    }
+
+    /**
+     * 从自然语言正文推断本回合增量（模板关键词命中）。
+     * 否定语境（不要/差点/没有…）跳过；长词优先，避免“做爱”吃掉“戴套做爱”。
+     */
+    inferSexActDeltasFromText(text = '', options = {}) {
+        const source = String(text || '');
+        if (!source.trim()) return {};
+        const template = this._normalizeSexActTemplateList(
+            Array.isArray(options.template) ? options.template : this.getSexActTemplate()
+        );
+        if (!template.length) return {};
+
+        const negation = /(?:不要|别|别再|拒绝|差点|没有|未|没(?:有)?|不想|不打算|如果|要是|准备|打算|想要|希望|求你)/;
+        const sorted = [...template].sort((a, b) => b.length - a.length);
+        const usedSpans = [];
+        const deltas = {};
+        const overlaps = (start, end) => usedSpans.some(([s, e]) => !(end <= s || start >= e));
+
+        sorted.forEach((key) => {
+            let fromIndex = 0;
+            while (fromIndex < source.length) {
+                const hit = source.indexOf(key, fromIndex);
+                if (hit < 0) break;
+                const end = hit + key.length;
+                fromIndex = hit + 1;
+                if (overlaps(hit, end)) continue;
+                const windowStart = Math.max(0, hit - 8);
+                const windowEnd = Math.min(source.length, end + 4);
+                const around = source.slice(windowStart, windowEnd);
+                if (negation.test(around)) continue;
+                usedSpans.push([hit, end]);
+                deltas[key] = (deltas[key] || 0) + 1;
+                break; // 单条消息每项最多 +1，防刷屏
+            }
+        });
+        return deltas;
+    }
+
+    _mergeSexActDeltas(...parts) {
+        const merged = {};
+        parts.forEach((part) => {
+            if (!part || typeof part !== 'object') return;
+            Object.keys(part).forEach((key) => {
+                const safeKey = this._normalizeSexActKey(key);
+                const n = Number.parseInt(part[key], 10);
+                if (!safeKey || !Number.isFinite(n) || n <= 0) return;
+                merged[safeKey] = (merged[safeKey] || 0) + n;
+            });
+        });
+        return merged;
+    }
+
+    /**
+     * 抽取标签增量 + 正文关键词推断，合并后返回清理文本。
+     */
+    collectSexActDeltasFromText(text = '') {
+        const extracted = this.extractSexActDeltaTags(text);
+        const inferred = this.inferSexActDeltasFromText(extracted.text || text);
+        return {
+            text: extracted.text,
+            deltas: this._mergeSexActDeltas(extracted.deltas, inferred),
+            actorName: extracted.actorName,
+            fromTags: extracted.deltas || {},
+            fromInfer: inferred
+        };
+    }
+
+    /**
+     * 从该联系人单聊历史回填计数（按消息去重，可重复调用）。
+     */
+    backfillSexCountsFromChatHistory(contactIdOrName, options = {}) {
+        const contact = this._findContactForSexCounts(contactIdOrName);
+        if (!contact) {
+            return { applied: {}, scanned: 0, contact: null };
+        }
+        if (!this._normalizeBooleanValue(contact.sexCountEnabled, false) && options.force !== true) {
+            return { applied: {}, scanned: 0, contact };
+        }
+
+        const chat = this.getChatByContactId?.(contact.id)
+            || this.data.chats.find(c => c?.type !== 'group' && (c?.contactId === contact.id || c?.name === contact.name))
+            || null;
+        if (!chat?.id) {
+            return { applied: {}, scanned: 0, contact };
+        }
+
+        const messages = this.getMessages(chat.id) || [];
+        if (!Array.isArray(contact.sexCountScannedMessageIds)) {
+            contact.sexCountScannedMessageIds = [];
+        }
+        const scannedSet = new Set(contact.sexCountScannedMessageIds.map(id => String(id || '').trim()).filter(Boolean));
+        const reset = options.reset === true;
+        if (reset) {
+            contact.sexCounts = {};
+            contact.sexCountScannedMessageIds = [];
+            scannedSet.clear();
+        }
+
+        const totalDeltas = {};
+        let scanned = 0;
+        messages.forEach((msg) => {
+            const msgId = String(msg?.id || '').trim();
+            if (!msgId || scannedSet.has(msgId)) return;
+            const from = String(msg?.from || msg?.sender || '').trim();
+            if (!from || from === 'me' || from === 'system') {
+                scannedSet.add(msgId);
+                return;
+            }
+            const content = String(msg?.content || msg?.rawContent || msg?.displayContent || '').trim();
+            if (!content) {
+                scannedSet.add(msgId);
+                return;
+            }
+            const collected = this.collectSexActDeltasFromText(content);
+            Object.keys(collected.deltas || {}).forEach((key) => {
+                totalDeltas[key] = (totalDeltas[key] || 0) + collected.deltas[key];
+            });
+            scannedSet.add(msgId);
+            scanned += 1;
+        });
+
+        contact.sexCountScannedMessageIds = Array.from(scannedSet).slice(-5000);
+        const result = this.applySexCountDeltas(contact.id || contact.name, totalDeltas, { force: true });
+        return {
+            applied: result.applied || {},
+            scanned,
+            contact
+        };
+    }
+
+    // ========== 关系身份（明/暗） ==========
+    static get DEFAULT_RELATION_TYPE_TEMPLATE() {
+        return ['恋人', '暧昧', '炮友', '情人', '前任', '夫妻', '包养'];
+    }
+
+    static get DEFAULT_SEXUAL_RELATION_TYPES() {
+        return ['炮友', '情人', '包养', '约炮对象', '性伴侣'];
+    }
+
+    _normalizeRelationTypeKey(key = '') {
+        return String(key || '').trim().replace(/\s+/g, '');
+    }
+
+    _normalizeRelationTypeList(keys = []) {
+        const source = Array.isArray(keys) ? keys : [];
+        const seen = new Set();
+        const result = [];
+        source.forEach((raw) => {
+            const key = this._normalizeRelationTypeKey(raw);
+            if (!key || seen.has(key)) return;
+            seen.add(key);
+            result.push(key);
+        });
+        return result;
+    }
+
+    getRelationTypeTemplate() {
+        const stored = this._normalizeRelationTypeList(this.data?.relationTypeTemplate);
+        if (stored.length > 0) return stored;
+        return [...WechatData.DEFAULT_RELATION_TYPE_TEMPLATE];
+    }
+
+    setRelationTypeTemplate(keys = []) {
+        if (!this.data) this.data = {};
+        const next = this._normalizeRelationTypeList(keys);
+        this.data.relationTypeTemplate = next.length > 0 ? next : [...WechatData.DEFAULT_RELATION_TYPE_TEMPLATE];
+        this.saveData();
+        return this.data.relationTypeTemplate;
+    }
+
+    getSexualRelationTypes() {
+        const stored = this._normalizeRelationTypeList(this.data?.sexualRelationTypes);
+        if (stored.length > 0) return stored;
+        return [...WechatData.DEFAULT_SEXUAL_RELATION_TYPES];
+    }
+
+    setSexualRelationTypes(keys = []) {
+        if (!this.data) this.data = {};
+        const next = this._normalizeRelationTypeList(keys);
+        this.data.sexualRelationTypes = next.length > 0 ? next : [...WechatData.DEFAULT_SEXUAL_RELATION_TYPES];
+        this.saveData();
+        return this.data.sexualRelationTypes;
+    }
+
+    isSexualRelationType(type = '') {
+        const key = this._normalizeRelationTypeKey(type);
+        if (!key) return false;
+        return this.getSexualRelationTypes().includes(key);
+    }
+
+    isRelationshipShowHiddenEnabled() {
+        return this._normalizeBooleanValue(this.data?.relationshipShowHidden, false);
+    }
+
+    setRelationshipShowHiddenEnabled(enabled) {
+        if (!this.data) this.data = {};
+        this.data.relationshipShowHidden = !!enabled;
+        this.saveData();
+        return this.data.relationshipShowHidden;
+    }
+
+    _ensureContactRelationshipsArray(contact) {
+        if (!contact) return [];
+        if (!Array.isArray(contact.relationships)) contact.relationships = [];
+        return contact.relationships;
+    }
+
+    _createRelationshipId() {
+        return `rel_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+    }
+
+    _normalizeRelationshipVisibility(value) {
+        const raw = String(value || '').trim().toLowerCase();
+        if (raw === 'hidden' || raw === '暗' || raw === '暗关系' || raw === 'secret') return 'hidden';
+        return 'open';
+    }
+
+    _resolvePartnerContact(partnerName = '') {
+        const name = String(partnerName || '').trim();
+        if (!name) return null;
+        return this.findContactByNameLoose?.(name, { includeChats: false })
+            || this.getContactByName?.(name)
+            || null;
+    }
+
+    _isUserPartnerName(partnerName = '') {
+        const name = String(partnerName || '').trim();
+        if (!name) return false;
+        const userName = String(this.data?.userInfo?.name || this.data?.userInfo?.nickname || '').trim();
+        const aliases = new Set(['{{user}}', 'user', '用户', '主角', '我']);
+        if (userName) aliases.add(userName);
+        const key = this._normalizeContactNameKey(name);
+        for (const alias of aliases) {
+            if (this._normalizeContactNameKey(alias) === key) return true;
+        }
+        return false;
+    }
+
+    _resolvePartnerGender(partnerName = '', partnerContactId = '') {
+        if (partnerContactId) {
+            const byId = this.getContact?.(partnerContactId);
+            if (byId) {
+                const g = this.getContactGender?.(byId.id || byId.name);
+                if (g === 'male' || g === 'female') return g;
+            }
+        }
+        const partnerContact = this._resolvePartnerContact(partnerName);
+        if (partnerContact) {
+            const g = this.getContactGender?.(partnerContact.id || partnerContact.name);
+            if (g === 'male' || g === 'female') return g;
+        }
+        if (this._isUserPartnerName(partnerName)) {
+            const userGender = this._normalizeGenderValue(this.data?.userInfo?.gender);
+            if (userGender === 'male' || userGender === 'female') return userGender;
+        }
+        return 'unknown';
+    }
+
+    getContactRelationships(contactIdOrName, options = {}) {
+        const contact = this._findContactForSexCounts(contactIdOrName);
+        if (!contact) return [];
+        const list = this._ensureContactRelationshipsArray(contact)
+            .map(item => (item && typeof item === 'object' ? item : null))
+            .filter(Boolean);
+        const includeHidden = options.includeHidden === true
+            || options.force === true
+            || this.isRelationshipShowHiddenEnabled();
+        if (includeHidden) return list.slice();
+        return list.filter(item => this._normalizeRelationshipVisibility(item.visibility) !== 'hidden');
+    }
+
+    buildContactRelationshipsLine(contactIdOrName, options = {}) {
+        const list = this.getContactRelationships(contactIdOrName, options);
+        if (!list.length) return '';
+        return `关系身份: ${list.map((item) => {
+            const vis = this._normalizeRelationshipVisibility(item.visibility) === 'hidden' ? '暗' : '明';
+            const type = this._normalizeRelationTypeKey(item.type) || '关系';
+            const partner = String(item.partnerName || '').trim() || '未知';
+            return `${vis}|${type}|${partner}`;
+        }).join('；')}`;
+    }
+
+    upsertContactRelationship(contactIdOrName, payload = {}, options = {}) {
+        const contact = this._findContactForSexCounts(contactIdOrName);
+        if (!contact) return null;
+        const list = this._ensureContactRelationshipsArray(contact);
+        const type = this._normalizeRelationTypeKey(payload.type);
+        const partnerName = String(payload.partnerName || '').trim();
+        if (!type || !partnerName) return null;
+
+        const visibility = this._normalizeRelationshipVisibility(payload.visibility);
+        const partnerContact = this._resolvePartnerContact(partnerName);
+        const partnerContactId = String(payload.partnerContactId || partnerContact?.id || '').trim();
+        const source = String(payload.source || options.source || 'manual').trim() || 'manual';
+        const now = Date.now();
+        const sexual = Object.prototype.hasOwnProperty.call(payload, 'sexual')
+            ? !!payload.sexual
+            : this.isSexualRelationType(type);
+
+        let existing = null;
+        if (payload.id) {
+            existing = list.find(item => String(item?.id || '') === String(payload.id));
+        }
+        if (!existing) {
+            existing = list.find(item =>
+                this._normalizeRelationTypeKey(item?.type) === type
+                && this._normalizeContactNameKey(item?.partnerName) === this._normalizeContactNameKey(partnerName)
+            );
+        }
+
+        if (existing) {
+            existing.type = type;
+            existing.partnerName = partnerName;
+            existing.partnerContactId = partnerContactId;
+            existing.visibility = visibility;
+            existing.sexual = sexual;
+            existing.source = source === 'manual' ? 'manual' : (existing.source || source);
+            existing.note = String(payload.note || existing.note || '').trim();
+            existing.updatedAt = now;
+        } else {
+            existing = {
+                id: this._createRelationshipId(),
+                type,
+                partnerName,
+                partnerContactId,
+                visibility,
+                sexual,
+                source,
+                note: String(payload.note || '').trim(),
+                createdAt: now,
+                updatedAt: now
+            };
+            list.push(existing);
+        }
+
+        if (visibility === 'open' && !String(contact.relation || '').trim()) {
+            contact.relation = `${type}·${partnerName}`;
+        }
+        if (visibility === 'hidden' && sexual) {
+            contact.sexCountEnabled = true;
+        }
+
+        if (options.skipSave !== true) this.saveData();
+        return existing;
+    }
+
+    removeContactRelationship(contactIdOrName, relationshipId) {
+        const contact = this._findContactForSexCounts(contactIdOrName);
+        if (!contact) return false;
+        const list = this._ensureContactRelationshipsArray(contact);
+        const id = String(relationshipId || '').trim();
+        const next = list.filter(item => String(item?.id || '') !== id);
+        if (next.length === list.length) return false;
+        contact.relationships = next;
+        this.saveData();
+        return true;
+    }
+
+    /**
+     * 解析 [关系|明|恋人|对方] / [关系|暗|炮友|对方] / [关系|解除|炮友|对方]
+     * 并补充正文关键词推断。
+     */
+    extractRelationshipTags(text = '') {
+        const source = String(text || '');
+        const actions = [];
+        const cleaned = source.replace(/\[关系\|([^\]]+)\]/g, (full, body) => {
+            const parts = String(body || '').split('|').map(part => String(part || '').trim()).filter(Boolean);
+            if (parts.length < 2) return '';
+            let action = 'upsert';
+            let visibility = 'open';
+            let type = '';
+            let partnerName = '';
+
+            const first = parts[0];
+            if (first === '解除' || first === '删除' || first === '结束' || first.toLowerCase() === 'remove') {
+                action = 'remove';
+                if (parts.length >= 3) {
+                    type = parts[1];
+                    partnerName = parts.slice(2).join('|');
+                } else {
+                    partnerName = parts[1];
+                }
+            } else {
+                const visRaw = first;
+                visibility = this._normalizeRelationshipVisibility(visRaw);
+                if (parts.length >= 3) {
+                    type = parts[1];
+                    partnerName = parts.slice(2).join('|');
+                } else {
+                    type = parts[1];
+                }
+            }
+
+            type = this._normalizeRelationTypeKey(type);
+            partnerName = String(partnerName || '').trim();
+            if (!partnerName && !type) return '';
+            actions.push({ action, visibility, type, partnerName, source: 'tag' });
+            return '';
+        });
+
+        return { text: cleaned, actions };
+    }
+
+    inferRelationshipActionsFromText(text = '') {
+        const source = String(text || '');
+        const actions = [];
+        const typeList = this.getRelationTypeTemplate();
+        if (!typeList.length) return actions;
+        const typeAlt = typeList.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+        if (!typeAlt) return actions;
+
+        const patterns = [
+            new RegExp(`(?:暗中|偷偷|地下)\\s*(?:和|与|跟)\\s*([^\\s，。！？、；;]{1,16}?)\\s*(?:是|成为了?|成了)?\\s*(${typeAlt})`, 'g'),
+            new RegExp(`(?:和|与|跟)\\s*([^\\s，。！？、；;]{1,16}?)\\s*(?:是|成为了?|成了)\\s*(暗中|偷偷)?\\s*(${typeAlt})`, 'g'),
+            new RegExp(`(?:解除|结束)\\s*(?:和|与|跟)\\s*([^\\s，。！？、；;]{1,16}?)\\s*的\\s*(${typeAlt})\\s*关系`, 'g')
+        ];
+
+        patterns.forEach((re, index) => {
+            re.lastIndex = 0;
+            let match;
+            while ((match = re.exec(source)) !== null) {
+                if (index === 2) {
+                    actions.push({
+                        action: 'remove',
+                        type: this._normalizeRelationTypeKey(match[2]),
+                        partnerName: String(match[1] || '').trim(),
+                        source: 'infer'
+                    });
+                    continue;
+                }
+                if (index === 0) {
+                    actions.push({
+                        action: 'upsert',
+                        visibility: 'hidden',
+                        type: this._normalizeRelationTypeKey(match[2]),
+                        partnerName: String(match[1] || '').trim(),
+                        source: 'infer'
+                    });
+                    continue;
+                }
+                const maybeHidden = String(match[2] || '').trim();
+                const type = this._normalizeRelationTypeKey(match[3] || match[2]);
+                actions.push({
+                    action: 'upsert',
+                    visibility: (maybeHidden === '暗中' || maybeHidden === '偷偷') ? 'hidden' : 'open',
+                    type,
+                    partnerName: String(match[1] || '').trim(),
+                    source: 'infer'
+                });
+            }
+        });
+        return actions;
+    }
+
+    collectRelationshipActionsFromText(text = '') {
+        const extracted = this.extractRelationshipTags(text);
+        const inferred = this.inferRelationshipActionsFromText(extracted.text);
+        return {
+            text: extracted.text,
+            actions: [...(extracted.actions || []), ...(inferred || [])]
+        };
+    }
+
+    applyRelationshipActions(contactIdOrName, actions = [], options = {}) {
+        const contact = this._findContactForSexCounts(contactIdOrName);
+        if (!contact) return { applied: [], contact: null };
+        const list = Array.isArray(actions) ? actions : [];
+        const applied = [];
+        list.forEach((action) => {
+            if (!action || typeof action !== 'object') return;
+            const partnerName = String(action.partnerName || '').trim();
+            const type = this._normalizeRelationTypeKey(action.type);
+            if (action.action === 'remove') {
+                const relationships = this._ensureContactRelationshipsArray(contact);
+                const before = relationships.length;
+                contact.relationships = relationships.filter((item) => {
+                    const samePartner = this._normalizeContactNameKey(item?.partnerName) === this._normalizeContactNameKey(partnerName);
+                    if (!samePartner) return true;
+                    if (type && this._normalizeRelationTypeKey(item?.type) !== type) return true;
+                    return false;
+                });
+                if (contact.relationships.length !== before) {
+                    applied.push({ action: 'remove', type, partnerName });
+                }
+                return;
+            }
+            if (!type || !partnerName) return;
+            // 避免把联系人自己当成对方
+            if (this._normalizeContactNameKey(partnerName) === this._normalizeContactNameKey(contact.name)) return;
+            const saved = this.upsertContactRelationship(contact.id || contact.name, {
+                type,
+                partnerName,
+                visibility: action.visibility,
+                source: action.source || 'auto'
+            }, { skipSave: true, source: action.source || 'auto' });
+            if (saved) applied.push({ action: 'upsert', ...saved });
+        });
+        if (applied.length > 0 && options.skipSave !== true) this.saveData();
+        return { applied, contact };
+    }
+
+    _parseStoryDateKey(dateStr = '') {
+        const s = String(dateStr || '').trim();
+        if (!s) return 0;
+        let m = s.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+        if (!m) m = s.match(/(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+        if (!m) return 0;
+        const y = Number(m[1]);
+        const mo = Number(m[2]);
+        const d = Number(m[3]);
+        if (!Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(d)) return 0;
+        return y * 10000 + mo * 100 + d;
+    }
+
+    _dayDiffFromDateKeys(fromKey, toKey) {
+        if (!fromKey || !toKey || toKey <= fromKey) return 0;
+        const toDate = (key) => {
+            const y = Math.floor(key / 10000);
+            const m = Math.floor((key % 10000) / 100);
+            const d = key % 100;
+            return new Date(y, m - 1, d);
+        };
+        const ms = toDate(toKey).getTime() - toDate(fromKey).getTime();
+        if (!Number.isFinite(ms) || ms <= 0) return 0;
+        return Math.max(0, Math.round(ms / 86400000));
+    }
+
+    _rollDailyHiddenSexDeltas() {
+        const template = this.getSexActTemplate();
+        if (!Array.isArray(template) || template.length === 0) return {};
+        const pool = [...template];
+        for (let i = pool.length - 1; i > 0; i -= 1) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = pool[i];
+            pool[i] = pool[j];
+            pool[j] = tmp;
+        }
+        const pickCount = Math.max(1, Math.min(3, 1 + Math.floor(Math.random() * Math.min(3, pool.length))));
+        const deltas = {};
+        for (let i = 0; i < pickCount; i += 1) {
+            const key = pool[i];
+            deltas[key] = 1 + Math.floor(Math.random() * 2); // 1~2
+        }
+        return deltas;
+    }
+
+    _shouldAccrueHiddenSexForRelationship(contact, relationship) {
+        if (!contact || !relationship) return false;
+        if (this._normalizeRelationshipVisibility(relationship.visibility) !== 'hidden') return false;
+        const type = this._normalizeRelationTypeKey(relationship.type);
+        const sexual = relationship.sexual === true || this.isSexualRelationType(type);
+        if (!sexual) return false;
+
+        const contactGender = this.getContactGender?.(contact.id || contact.name);
+        if (contactGender !== 'female') return false;
+
+        const partnerGender = this._resolvePartnerGender(relationship.partnerName, relationship.partnerContactId);
+        // 未录入对方性别时，暗性关系默认按「其他男性」处理
+        return partnerGender === 'male' || partnerGender === 'unknown';
+    }
+
+    /**
+     * 剧情日期跨天后，女性联系人的暗性关系按天随机累加性经历。
+     */
+    settleHiddenRelationshipSexForStoryDate(dateStr = '') {
+        const nextKey = this._parseStoryDateKey(dateStr);
+        if (!nextKey) return { days: 0, appliedContacts: 0 };
+
+        if (!this.data) this.data = {};
+        const prevKey = Number(this.data.relationshipLastSettledDateKey || 0) || 0;
+        if (!prevKey) {
+            this.data.relationshipLastSettledDateKey = nextKey;
+            this.saveData();
+            return { days: 0, appliedContacts: 0, initialized: true };
+        }
+        if (nextKey <= prevKey) return { days: 0, appliedContacts: 0 };
+
+        let days = this._dayDiffFromDateKeys(prevKey, nextKey);
+        if (days <= 0) {
+            this.data.relationshipLastSettledDateKey = nextKey;
+            this.saveData();
+            return { days: 0, appliedContacts: 0 };
+        }
+        // 防止一次跳很久把计数刷爆
+        days = Math.min(days, 14);
+
+        const contacts = Array.isArray(this.data.contacts) ? this.data.contacts : [];
+        let appliedContacts = 0;
+        const summaries = [];
+
+        contacts.forEach((contact) => {
+            const relationships = this._ensureContactRelationshipsArray(contact);
+            const activeHidden = relationships.filter(rel => this._shouldAccrueHiddenSexForRelationship(contact, rel));
+            if (!activeHidden.length) return;
+
+            contact.sexCountEnabled = true;
+            const mergedApplied = {};
+            // 按天分别累加，避免被「单条回复上限」裁掉多日合计
+            for (let day = 0; day < days; day += 1) {
+                const rolled = this._rollDailyHiddenSexDeltas();
+                if (Object.keys(rolled).length === 0) continue;
+                const result = this.applySexCountDeltas(contact.id || contact.name, rolled, { force: true });
+                Object.keys(result?.applied || {}).forEach((key) => {
+                    mergedApplied[key] = (mergedApplied[key] || 0) + result.applied[key];
+                });
+            }
+            if (Object.keys(mergedApplied).length > 0) {
+                appliedContacts += 1;
+                summaries.push({
+                    contact: contact.name,
+                    partners: activeHidden.map(r => r.partnerName).filter(Boolean),
+                    applied: mergedApplied,
+                    days
+                });
+            }
+        });
+
+        this.data.relationshipLastSettledDateKey = nextKey;
+        this.saveData();
+        if (summaries.length > 0) {
+            console.log('🌙 [暗关系结算]', { days, appliedContacts, summaries });
+        }
+        return { days, appliedContacts, summaries };
     }
 
     addContact(contact) {
